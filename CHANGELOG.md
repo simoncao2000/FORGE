@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to FORGE are documented in this file.
+
+## [1.0.0] - 2026-12-05
+
+Initial v1 release implementing [SPEC.md](SPEC.md).
+
+### Added
+- **Persistence & Event Ledger (`services/core/forge_core/storage/`):** SQLite WAL + FTS5 schema covering all 15 durable entities (`001_initial.sql`), idempotent `EvidenceStore`, deterministic replay, atomic backup/restore, and scoped deletion (`A28`, `A29`).
+- **Deterministic Learning Engine (`services/core/forge_core/learning/`):** Acyclic curriculum DAG loader & migration checker (`A06`), Bayesian Knowledge Tracing (`A09`–`A11`), independent mastery policy gate (`A13`, `A14`), progressive hint FSM (`H0`–`H4`, `A07`, `A08`), `ZoneInfo` DST-safe spaced review & priority scheduler (`A15`, `A16`), Section 14 evaluation report, and reproducible Section 7.5 ML Learning Lab (`A30`).
+- **Retrieval & Grounded Tutoring (`services/core/forge_core/retrieval/`, `tutoring/`):** SQLite FTS5 search, SSRF-guarded opt-in doc fetcher, `<untrusted_data>` prompt-injection framing (`A05`), `ModelProvider` gateway (`Fake`, `OpenAICompatible`, `Anthropic`, bounded retries, budgets, cancel), and `Tutor` / `CurriculumPlanner` / `Assessor` with citation checks and deterministic-test precedence (`A01`–`A03`, `A22`).
+- **Isolated Lab Runner (`services/core/forge_core/runner/`, `docker/`):** Fail-closed Docker execution (`--network=none --read-only --cap-drop=ALL --user 10001:10001`), host-side `TrustedTestController` ignoring forged `stdout` (`A17`–`A21`), `postgres:16` two-user RLS runner (`A23`), Rust black-box compiler/runner (`A25`), and quarantine validator (`A19`).
+- **Project-Aware Learning & Portfolio Export (`services/core/forge_core/projects/`, `export/`):** Read-only Git indexer rejecting external symlinks and redacting secrets (`A04`), Markdown handoff export, read-only diff import (`A26`), and cited Markdown/JSON portfolio export (`A27`).
+- **Curriculum Content (`content/packs/`):** 8 v1 curriculum packs (`50` skills, `18` quarantined executable/simulated/Postgres/Rust/PDFium exercises) with bilingual `en` / `vi` conceptual prompts and explicit simulation labels (`A24`).
+- **FastAPI Server, CLI & Web UI (`services/core/forge_core/api/`, `cli/`, `apps/web/`):** Loopback + CSRF/session-hardened REST API, full `forge` CLI including `forge doctor` and `forge verify`, and keyboard/ARIA-tested React 19 + TypeScript + Vite SPA across all 5 surfaces (`A31`, `A32`).

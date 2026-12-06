@@ -1,4 +1,4 @@
-# FORGE Threat Model (Phase 0)
+# FORGE v1 Threat Model
 
 ## Scope and Assets
 

@@ -7,7 +7,29 @@ name = "forge-mentor"
 version = "1.0.0"
 description = "FORGE — Adaptive Engineering Mentor (v1)"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+keywords = [
+    "adaptive-learning",
+    "bayesian-knowledge-tracing",
+    "engineering-education",
+    "fastapi",
+    "local-first",
+    "sqlite",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.32.0",
@@ -18,6 +40,11 @@ dependencies = [
     "scikit-learn>=1.5.0",
     "pypdfium2>=4.30.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/simoncao2000/FORGE"
+Repository = "https://github.com/simoncao2000/FORGE"
+Issues = "https://github.com/simoncao2000/FORGE/issues"
 
 [project.optional-dependencies]
 dev = [

@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from forge_core.config import RunnerConfig, resolve_repo_root
 from forge_core.domain.models import Run, RunOutcome, VerificationKind

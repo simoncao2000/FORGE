@@ -40,7 +40,6 @@ from forge_core.domain.models import (
     SelfAttestation,
     SessionStage,
     SessionState,
-    VerificationKind,
 )
 from forge_core.domain.state_machines import (
     ensure_attempt_editable,

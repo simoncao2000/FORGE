@@ -5,15 +5,6 @@ learner:
   explanation_locale: en
   daily_minutes: 60
   goals: []
-providers:
-  active: null # configure explicitly before remote inference
-  allowed: []
-  consent_granted: false
-  max_requests_per_session: 20
-  max_requests_per_day: 60
-  timeout_seconds: 90
-  retries: 2
-  configs: {}
 learning:
   mastery_threshold: 0.85
   bkt:

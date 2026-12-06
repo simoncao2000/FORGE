@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import sys
+import warnings
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -74,25 +75,6 @@ class LearnerConfig(BaseModel):
         except ZoneInfoNotFoundError as exc:
             raise ValueError(f"Unknown IANA timezone: {v}") from exc
         return v
-
-
-class ProviderEndpointConfig(BaseModel):
-    kind: Literal["fake", "openai_compatible", "anthropic"]
-    model: str
-    base_url: str | None = None
-    api_key_env: str | None = None
-    role_models: dict[str, str] = Field(default_factory=dict)
-
-
-class ProvidersConfig(BaseModel):
-    active: str | None = None
-    allowed: list[str] = Field(default_factory=list)
-    consent_granted: bool = False
-    max_requests_per_session: int = Field(default=20, ge=1, le=500)
-    max_requests_per_day: int = Field(default=60, ge=1, le=2000)
-    timeout_seconds: int = Field(default=90, ge=5, le=600)
-    retries: int = Field(default=2, ge=0, le=2)
-    configs: dict[str, ProviderEndpointConfig] = Field(default_factory=dict)
 
 
 class BKTConfig(BaseModel):
@@ -170,7 +152,6 @@ class PrivacyConfig(BaseModel):
 class ForgeConfig(BaseModel):
     version: int = 1
     learner: LearnerConfig = Field(default_factory=LearnerConfig)
-    providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     learning: LearningConfig = Field(default_factory=LearningConfig)
     runner: RunnerConfig = Field(default_factory=RunnerConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
@@ -209,6 +190,11 @@ def load_config(path: Path | None = None, *, forge_home: Path | None = None) -> 
     if not isinstance(raw, dict):
         raise ConfigError(f"Config at {target} must be a YAML mapping.")
     _check_no_embedded_secrets(raw)
+    if "providers" in raw:
+        warnings.warn(
+            f"Ignoring deprecated 'providers' section in {target}: FORGE no longer calls LLM providers.",
+            stacklevel=2,
+        )
     try:
         return ForgeConfig.model_validate(raw)
     except Exception as exc:

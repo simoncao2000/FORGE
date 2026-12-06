@@ -27,7 +27,6 @@ def test_example_yaml_matches_default_config() -> None:
     loaded = load_config(example_path)
     assert loaded == ForgeConfig()
     assert loaded.runner.network is False
-    assert loaded.providers.retries == 2
     assert loaded.privacy.telemetry is False
     assert loaded.privacy.remote_source_transmission is False
 
@@ -46,15 +45,7 @@ def test_embedded_secrets_rejected(tmp_path: Path, secret_key: str) -> None:
         tmp_path / "config.yaml",
         {
             "version": 1,
-            "providers": {
-                "configs": {
-                    "openai": {
-                        "kind": "openai_compatible",
-                        "model": "gpt-4o-mini",
-                        secret_key: "sk-live-secret-value",
-                    }
-                }
-            },
+            "learner": {"timezone": "UTC", secret_key: "sk-live-secret-value"},
         },
     )
     with pytest.raises(ConfigError, match="Secrets must never be stored"):
@@ -71,10 +62,34 @@ def test_embedded_secrets_in_list_rejected_and_empty_allowed(tmp_path: Path) -> 
 
     cfg_empty_secret = _write_yaml(
         tmp_path / "empty_secret.yaml",
-        {"version": 1, "providers": {"active": None, "configs": {"local": {"kind": "fake", "model": "fake", "token": ""}}}},
+        {"version": 1, "learner": {"timezone": "UTC", "token": ""}},
     )
-    loaded = load_config(cfg_empty_secret)
-    assert loaded.providers.configs["local"].kind == "fake"
+    assert load_config(cfg_empty_secret).learner.timezone == "UTC"
+
+
+def test_legacy_providers_section_is_ignored_with_warning(tmp_path: Path) -> None:
+    legacy = _write_yaml(
+        tmp_path / "legacy.yaml",
+        {
+            "version": 1,
+            "providers": {
+                "active": "openai",
+                "consent_granted": True,
+                "configs": {"openai": {"kind": "openai_compatible", "model": "m", "api_key_env": "OPENAI_API_KEY"}},
+            },
+        },
+    )
+    with pytest.warns(UserWarning, match="Ignoring deprecated 'providers' section"):
+        loaded = load_config(legacy)
+    assert loaded == ForgeConfig()
+    assert "providers" not in loaded.model_dump()
+
+    legacy_with_secret = _write_yaml(
+        tmp_path / "legacy_secret.yaml",
+        {"version": 1, "providers": {"configs": {"openai": {"api_key": "sk-never-allow"}}}},
+    )
+    with pytest.raises(ConfigError, match="Secrets must never be stored"):
+        load_config(legacy_with_secret)
 
 
 def test_invalid_yaml_and_non_mapping_rejected(tmp_path: Path) -> None:
@@ -125,18 +140,7 @@ def test_bkt_valid_boundary_accepted(tmp_path: Path) -> None:
     assert loaded.learning.bkt.guess + loaded.learning.bkt.slip == pytest.approx(0.99)
 
 
-def test_retries_and_network_constraints(tmp_path: Path) -> None:
-    too_many_retries = _write_yaml(tmp_path / "retries.yaml", {"version": 1, "providers": {"retries": 3}})
-    with pytest.raises(ConfigError, match="Invalid configuration"):
-        load_config(too_many_retries)
-
-    negative_retries = _write_yaml(tmp_path / "neg_retries.yaml", {"version": 1, "providers": {"retries": -1}})
-    with pytest.raises(ConfigError, match="Invalid configuration"):
-        load_config(negative_retries)
-
-    ok_retries = _write_yaml(tmp_path / "ok_retries.yaml", {"version": 1, "providers": {"retries": 2}})
-    assert load_config(ok_retries).providers.retries == 2
-
+def test_runner_network_constraint(tmp_path: Path) -> None:
     network_enabled = _write_yaml(tmp_path / "net.yaml", {"version": 1, "runner": {"network": True}})
     with pytest.raises(ConfigError, match="Runner network must remain disabled"):
         load_config(network_enabled)

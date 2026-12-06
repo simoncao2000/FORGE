@@ -141,7 +141,6 @@ def _delete_full_learner(conn: sqlite3.Connection, learner_id: str, counts: dict
     counts["decisions"] = conn.execute("DELETE FROM decisions WHERE learner_id = ?", (learner_id,)).rowcount
     counts["source_chunks"] = _delete_by_ids(conn, "source_chunks", "source_id", source_ids)
     counts["sources"] = conn.execute("DELETE FROM sources WHERE learner_id = ?", (learner_id,)).rowcount
-    counts["model_calls"] = conn.execute("DELETE FROM model_calls WHERE learner_id = ?", (learner_id,)).rowcount
     counts["learning_events"] = conn.execute("DELETE FROM learning_events WHERE learner_id = ?", (learner_id,)).rowcount
     counts["mastery_views"] = conn.execute("DELETE FROM mastery_views WHERE learner_id = ?", (learner_id,)).rowcount
     counts["reviews"] = conn.execute("DELETE FROM reviews WHERE learner_id = ?", (learner_id,)).rowcount
@@ -205,10 +204,6 @@ def _delete_project_scope(
     counts["source_chunks"] = _delete_by_ids(conn, "source_chunks", "source_id", source_ids)
     counts["source_chunks"] += conn.execute("DELETE FROM source_chunks WHERE project_id = ?", (project_id,)).rowcount
     counts["sources"] = _delete_by_ids(conn, "sources", "source_id", source_ids)
-    counts["model_calls"] = conn.execute(
-        "DELETE FROM model_calls WHERE project_id = ? AND (learner_id IS NULL OR learner_id = ?)",
-        (project_id, learner_id),
-    ).rowcount
     _delete_attempts(conn, attempt_ids, counts)
     counts["sessions"] = _delete_by_ids(conn, "sessions", "session_id", session_ids)
     counts["learning_events"] = _delete_by_ids(conn, "learning_events", "event_id", event_ids)
@@ -231,9 +226,6 @@ def _delete_skill_scope(
         if (p := json.loads(row["payload"])).get("skill_id") == skill_id or p.get("attempt_id") in attempt_ids
     ]
     counts["project_skills"] = conn.execute("DELETE FROM project_skills WHERE skill_id = ?", (skill_id,)).rowcount
-    counts["model_calls"] = conn.execute(
-        "DELETE FROM model_calls WHERE learner_id = ? AND skill_id = ?", (learner_id, skill_id)
-    ).rowcount
     _delete_attempts(conn, attempt_ids, counts)
     counts["learning_events"] = _delete_by_ids(conn, "learning_events", "event_id", event_ids)
     counts["mastery_views"] = conn.execute(
@@ -283,11 +275,6 @@ def _delete_project_skill_scope(
             f"DELETE FROM project_skills WHERE skill_id = ? AND snapshot_id IN ({placeholders})",
             [skill_id, *snapshot_ids],
         ).rowcount
-    counts["model_calls"] = conn.execute(
-        """DELETE FROM model_calls
-           WHERE (learner_id IS NULL OR learner_id = ?) AND project_id = ? AND skill_id = ?""",
-        (learner_id, project_id, skill_id),
-    ).rowcount
     _delete_attempts(conn, attempt_ids, counts)
     counts["learning_events"] = _delete_by_ids(conn, "learning_events", "event_id", event_ids)
     return {skill_id}
@@ -389,7 +376,6 @@ class EvidenceStore:
             "decisions": 0,
             "source_chunks": 0,
             "sources": 0,
-            "model_calls": 0,
             "learning_events": 0,
             "attempts": 0,
             "runs": 0,

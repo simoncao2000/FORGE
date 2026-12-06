@@ -1,6 +1,6 @@
 # Connect a coding agent to FORGE
 
-FORGE runs as a local stdio MCP server: `forge mcp`. Your agent teaches; FORGE stores progress, hints, evidence, mastery and reviews in `FORGE_HOME` (default `~/.forge`; `%LOCALAPPDATA%\forge` on Windows). No API key or provider configuration inside FORGE is needed.
+FORGE runs as a local stdio MCP server: `forge mcp`. Your agent teaches; FORGE stores progress, hints, evidence, mastery and reviews in `FORGE_HOME` (default `~/.forge`; `%LOCALAPPDATA%\forge` on Windows). FORGE has no built-in LLM integration, so it needs no model credentials or configuration.
 
 One-time prerequisites:
 
@@ -84,6 +84,6 @@ forge tool forge_request_hint agent_client=my-agent attempt_id=att-123 level=H1
 
 Values parse as JSON when valid (`budget_minutes=20`, `criteria='[{"criterion_id":"c1","passed":true}]'`), otherwise as strings. Output is JSON. Exit codes: 0 success, 1 FORGE rejected the call, 2 invalid arguments.
 
-## Optional: in-app tutor
+## Companion web dashboard
 
-The web dashboard (`forge serve`) works without a provider. Configuring a model provider in `forge.yaml` enables the optional in-app tutor and assessor; the agent path does not need it.
+`forge serve` runs the local web dashboard over the same `FORGE_HOME` database so you can inspect mastery, skill graphs, projects, reviews, and evidence alongside your agent session. FORGE has no in-app tutor; teaching happens in your connected coding agent.

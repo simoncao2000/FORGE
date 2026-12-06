@@ -25,7 +25,7 @@ jobs:
         env:
           PYTHONPATH: services/core
         run: |
-          pytest -m "not docker and not postgres and not live_provider" -q
+          pytest -m "not docker and not postgres" -q
 
   web:
     name: Web UI Typecheck, Accessibility & Build

@@ -30,7 +30,6 @@ import type {
   SkillsListResponse,
   SkillSummary,
   SubmitAttemptResponse,
-  TutorAskResponse,
 } from "../types";
 
 export class ForgeApiError extends Error {
@@ -149,8 +148,6 @@ export class ForgeApiClient {
     return {
       status: String(raw.status ?? "ok"),
       version: String(raw.version ?? "1.0.0"),
-      offline_mode: Boolean(raw.offline_mode ?? raw.offline ?? false),
-      provider_active: typeof raw.provider_active === "string" ? raw.provider_active : null,
       isolation_ready: Boolean(raw.isolation_ready ?? raw.runner_available ?? false),
     };
   }
@@ -166,7 +163,6 @@ export class ForgeApiClient {
     const pyObj = asRecord(raw.python);
     const sqliteObj = asRecord(raw.sqlite);
     const isoObj = asRecord(raw.runner_isolation ?? raw.isolation);
-    const provObj = asRecord(raw.provider);
     const dataDirObj = asRecord(raw.data_dir);
 
     let checks: DoctorCheck[] = asArray<DoctorCheck>(raw.checks);
@@ -185,13 +181,6 @@ export class ForgeApiClient {
           detail: String(isoObj.reason || (isoObj.available ? "Container isolation ready" : "Isolation unavailable")),
           remediation: typeof isoObj.remediation === "string" ? isoObj.remediation : undefined,
         },
-        {
-          name: "model_provider",
-          status: provObj.offline ? "blocked" : "pass",
-          detail: provObj.offline
-            ? "Offline local mode active (no remote provider configured)"
-            : `Active provider: ${String(provObj.active ?? "configured")}`,
-        },
       ];
       for (const rem of asArray<string>(raw.remediation)) {
         checks.push({ name: "remediation", status: "warn", detail: rem });
@@ -202,7 +191,6 @@ export class ForgeApiClient {
       python: typeof raw.python === "string" ? raw.python : String(pyObj.version ?? "unknown"),
       sqlite_fts5: raw.sqlite_fts5 !== undefined ? Boolean(raw.sqlite_fts5) : Boolean(sqliteObj.fts5),
       isolation: (raw.isolation ?? isoObj) as DoctorResponse["isolation"],
-      provider: (raw.provider ?? null) as DoctorResponse["provider"],
       data_dir: typeof raw.data_dir === "string" ? raw.data_dir : String(dataDirObj.path ?? ""),
       checks,
     };
@@ -554,17 +542,6 @@ export class ForgeApiClient {
     });
   }
 
-  askTutor(payload: {
-    attempt_id?: string;
-    skill_id?: string;
-    question: string;
-  }): Promise<TutorAskResponse> {
-    return this.request<TutorAskResponse>("/api/v1/tutor/ask", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  }
-
   async getDueReviews(): Promise<{ due_reviews: ReviewItem[] }> {
     const raw = asRecord(await this.request<RawRecord>("/api/v1/reviews/due"));
     return {
@@ -649,7 +626,6 @@ export class ForgeApiClient {
     const raw = asRecord(await this.request<RawRecord>("/api/v1/settings"));
     const cfg = asRecord(raw.config);
     const learnerCfg = asRecord(cfg.learner ?? raw.learner);
-    const providersCfg = asRecord(cfg.providers ?? raw.providers);
     const runnerCfg = asRecord(cfg.runner ?? raw.runner);
     return {
       timezone: String(raw.timezone ?? learnerCfg.timezone ?? "America/Chicago"),
@@ -658,10 +634,6 @@ export class ForgeApiClient {
         learnerCfg.explanation_locale ??
         "en") as ForgeSettings["explanation_locale"],
       daily_minutes: Number(raw.daily_minutes ?? learnerCfg.daily_minutes ?? 60),
-      providers: {
-        active: typeof providersCfg.active === "string" ? providersCfg.active : null,
-        consent_granted: Boolean(providersCfg.consent_granted),
-      },
       runner: {
         mode: typeof runnerCfg.mode === "string" ? runnerCfg.mode : "isolated",
         network: Boolean(runnerCfg.network),

@@ -28,7 +28,6 @@ from forge_core.api.schemas import (
     SessionCreateRequest,
     SessionStageRequest,
     SettingsUpdateRequest,
-    TutorAskRequest,
 )
 from forge_core.errors import SecurityError, ValidationError
 from forge_core.services import ForgeService
@@ -43,13 +42,9 @@ def _svc(request: Request) -> ForgeService:
 @router.get("/health")
 def get_health(request: Request) -> dict[str, Any]:
     svc = _svc(request)
-    offline = not svc.gateway.has_active_provider()
     return {
         "status": "ok",
         "version": __version__,
-        "offline": offline,
-        "offline_mode": offline,
-        "provider_active": None if offline else svc.config.providers.active,
         "isolation_ready": svc.get_isolation_ready(),
         "runner_mode": svc.config.runner.mode,
     }
@@ -65,7 +60,6 @@ def session_bootstrap(request: Request) -> JSONResponse:
             "session": "X-Forge-Session",
             "csrf": "X-Forge-CSRF",
         },
-        "offline": not svc.gateway.has_active_provider(),
         "learner_initialized": svc.get_active_learner() is not None,
     }
     return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
@@ -275,18 +269,6 @@ def regrade_attempt(request: Request, attempt_id: str, body: AttemptRegradeReque
 @router.post("/runs/{run_id}/cancel")
 def cancel_run(request: Request, run_id: str) -> dict[str, Any]:
     return _svc(request).cancel_run(run_id)
-
-
-@router.post("/tutor/ask")
-def ask_tutor(request: Request, body: TutorAskRequest) -> dict[str, Any]:
-    return _svc(request).ask_tutor(
-        attempt_id=body.attempt_id,
-        question=body.question,
-        skill_id=body.skill_id,
-        mode=body.mode,
-        session_id=body.session_id,
-        hint_level=body.hint_level,
-    )
 
 
 @router.get("/reviews/due")

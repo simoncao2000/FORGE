@@ -3,7 +3,7 @@ import type { ExerciseVersion, ExplanationLocale, SessionStage } from "./types";
 export interface LocaleStrings {
   appSubtitle: string;
   companionNote: string;
-  tutorOptionalNote: string;
+  agentHelpNote: string;
   isolationReady: string;
   isolationUnavailable: string;
   nav: {
@@ -40,7 +40,7 @@ export interface LocaleStrings {
     loopTitle: string;
     observedTitle: string;
     opinionTitle: string;
-    tutorTitle: string;
+    agentHelpTitle: string;
   };
   interview: {
     title: string;
@@ -61,8 +61,8 @@ const EN_COPY: LocaleStrings = {
   appSubtitle: "Companion dashboard — your coding agent teaches, FORGE verifies and remembers",
   companionNote:
     "Agents connect with `forge mcp`. Progress, hints, evidence, and reviews they record appear here.",
-  tutorOptionalNote:
-    "The in-app tutor is optional and not configured. Ask your connected agent instead; it records hints and evidence through FORGE.",
+  agentHelpNote:
+    "FORGE has no in-app tutor. Ask your connected agent; it records hints and evidence through FORGE.",
   isolationReady: "Isolation Ready (--network=none)",
   isolationUnavailable: "Manual Only (Container isolation unavailable)",
   nav: {
@@ -104,14 +104,14 @@ const EN_COPY: LocaleStrings = {
     loopTitle: "Learning Loop & Exercise Workspace",
     observedTitle: "Observed Facts (Runner & Rubric)",
     opinionTitle: "Model Opinion (Advisory Only)",
-    tutorTitle: "Grounded Tutor Ask",
+    agentHelpTitle: "Ask Your Agent",
   },
   interview: {
     title: "Independent Interview Arena",
     intro:
       "Simulate technical walkthroughs, debugging, trade-offs, and live coding without AI assistance. Results separate verified execution, rubric judgments, and declarations.",
     independentBanner:
-      "Independent Mode Active — AI hints, solution retrieval, and tutor generation are disabled in this surface.",
+      "Independent Mode Active — agent hints, generated answers, and solution retrieval are disabled in this surface.",
     boundaryNotice:
       "Local self-practice boundary: no camera, screen recording, or tamper-proof proctoring claim.",
   },
@@ -137,8 +137,8 @@ const VI_COPY: LocaleStrings = {
   appSubtitle: "Bảng điều khiển đồng hành — agent dạy, FORGE xác minh và ghi nhớ",
   companionNote:
     "Agent kết nối qua `forge mcp`. Tiến độ, gợi ý, bằng chứng và lịch ôn tập do agent ghi lại sẽ hiển thị tại đây.",
-  tutorOptionalNote:
-    "Tutor trong ứng dụng là tùy chọn và chưa được cấu hình. Hãy hỏi agent đã kết nối; agent ghi lại gợi ý và bằng chứng qua FORGE.",
+  agentHelpNote:
+    "FORGE không có tutor trong ứng dụng. Hãy hỏi agent đã kết nối; agent ghi lại gợi ý và bằng chứng qua FORGE.",
   isolationReady: "Isolation Ready (--network=none)",
   isolationUnavailable: "Manual Only (Không có container cô lập)",
   nav: {
@@ -180,14 +180,14 @@ const VI_COPY: LocaleStrings = {
     loopTitle: "Vòng lặp Học tập & Không gian Bài tập",
     observedTitle: "Sự kiện Quan sát được (Observed Facts)",
     opinionTitle: "Nhận định Tham khảo (Model Opinion)",
-    tutorTitle: "Hỏi Tutor có Dẫn chứng (Grounded Tutor)",
+    agentHelpTitle: "Hỏi Agent của bạn",
   },
   interview: {
     title: "Đấu trường Phỏng vấn Độc lập (Interview Arena)",
     intro:
       "Luyện phỏng vấn kiến trúc, đọc code, debug, trade-offs và live coding không có gợi ý AI. Kết quả tách bạch Verified Execution, Rubric và Self-attestation.",
     independentBanner:
-      "Chế độ Độc lập Đang Bật — Gợi ý AI, xem lời giải và tutor bị vô hiệu hóa hoàn toàn tại màn hình này.",
+      "Chế độ Độc lập Đang Bật — gợi ý từ agent, câu trả lời sinh sẵn và xem lời giải bị vô hiệu hóa hoàn toàn tại màn hình này.",
     boundaryNotice:
       "Giới hạn tự luyện local: không quay camera, không ghi màn hình và không tuyên bố giám sát chống gian lận.",
   },

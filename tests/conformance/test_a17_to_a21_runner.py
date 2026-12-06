@@ -36,7 +36,7 @@ from forge_core.runner import (
     require_isolation,
     validate_exercise_quarantine,
 )
-from forge_core.tutoring.roles import Assessor
+from forge_core.services import ForgeService
 
 
 def _exercise(
@@ -404,7 +404,7 @@ def test_a20_forged_stdout_cannot_pass() -> None:
     assert "ALL TESTS PASSED" in run.stdout_excerpt
 
 
-def test_a21_infra_error_preserves_retryable_state(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a21_infra_error_preserves_retryable_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A21: Docker infrastructure failure yields RunOutcome.INFRA_ERROR, EVALUATION_FAILED, and zero BKT penalty."""
     cfg = RunnerConfig()
     controller = TrustedTestController()
@@ -454,10 +454,10 @@ def test_a21_infra_error_preserves_retryable_state(monkeypatch: pytest.MonkeyPat
         created_at="2026-01-01T00:00:00+00:00",
         updated_at="2026-01-01T00:00:00+00:00",
     )
-    assessor = Assessor()
-    grade = assessor.grade(attempt, ex, {"version": "r1"}, run, [], "def solve(inp): ...")
+    grade = ForgeService(forge_home=tmp_path / "home")._grade_submission(attempt=attempt, exercise=ex, run_result=run)
     assert grade.result == "infra_error"
     assert grade.correct is None
+    assert grade.provisional is True
 
     events = [
         DomainEvent(

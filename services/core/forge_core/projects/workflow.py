@@ -25,8 +25,6 @@ from forge_core.domain.models import (
 from forge_core.errors import NotFoundError, ValidationError
 from forge_core.learning.graph import CurriculumGraph
 from forge_core.projects.indexer import SnapshotBundle, SymbolEntry, redact_secrets
-from forge_core.retrieval.source_index import RetrievedChunk
-from forge_core.tutoring.roles import CurriculumPlanner
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset(
@@ -131,67 +129,6 @@ def _tokens_match(a: set[str], b: set[str]) -> set[str]:
     return matched
 
 
-def _normalize_span(raw_span: dict[str, Any], default_path: str = "") -> dict[str, Any]:
-    path = raw_span.get("path") or raw_span.get("ref") or default_path
-    posix_path = PurePosixPath(str(path).replace("\\", "/")).as_posix() if path else ""
-    line_start = int(raw_span.get("line_start") or raw_span.get("start") or 1)
-    line_end = int(raw_span.get("line_end") or raw_span.get("end") or line_start)
-    result: dict[str, Any] = {
-        "path": posix_path,
-        "line_start": max(1, line_start),
-        "line_end": max(max(1, line_start), line_end),
-    }
-    if "symbol" in raw_span:
-        result["symbol"] = raw_span["symbol"]
-    return result
-
-
-def _ensure_hypothesis_prefix(text: str) -> str:
-    stripped = text.strip()
-    if stripped.lower().startswith("hypothesis (unconfirmed):"):
-        return stripped
-    if stripped.lower().startswith("hypothesis:"):
-        body = stripped[len("hypothesis:") :].strip()
-        return f"Hypothesis (unconfirmed): {body}"
-    return f"Hypothesis (unconfirmed): {stripped}"
-
-
-def _chunks_from_snapshot(bundle: SnapshotBundle, ticket_text: str) -> list[RetrievedChunk]:
-    ticket_tokens = _tokenize(ticket_text)
-    scored: list[tuple[int, Source]] = []
-    for src in bundle.sources:
-        src_tokens = _tokenize(f"{src.origin} {src.content}")
-        score = len(_tokens_match(ticket_tokens, src_tokens))
-        scored.append((score, src))
-    scored.sort(key=lambda item: (-item[0], item[1].origin))
-
-    chunks: list[RetrievedChunk] = []
-    for score, src in scored[:24]:
-        lines = src.content.splitlines()
-        line_end = max(1, min(len(lines), 60))
-        excerpt = "\n".join(lines[:line_end])
-        chunks.append(
-            RetrievedChunk(
-                chunk_id=f"{src.source_id}:L1-{line_end}:{src.content_hash[:12]}",
-                source_id=src.source_id,
-                project_id=bundle.project.project_id,
-                scope="repo_snapshot",
-                path_or_url=src.origin,
-                title=src.title,
-                text=excerpt,
-                line_start=1,
-                line_end=line_end,
-                content_hash=hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
-                score=float(score),
-                source_kind=src.source_kind,
-                version_or_commit=src.version_or_commit,
-                retrieval_status=src.retrieval_status,
-                retrieved_at=src.retrieved_at,
-            )
-        )
-    return chunks
-
-
 def _find_skill_spans(
     skill_tokens: set[str],
     ticket_tokens: set[str],
@@ -270,36 +207,10 @@ def propose_project_skills(
     curriculum: CurriculumGraph,
     ticket_text: str,
     *,
-    planner: CurriculumPlanner | None = None,
     session_id: str = "proj",
 ) -> list[ProjectSkill]:
     """Map repository snapshot and ticket text to candidate skills labeled as unconfirmed hypotheses."""
     snapshot_id = snapshot_bundle.snapshot.snapshot_id
-    if planner is not None and planner.gateway is not None and planner.gateway.has_active_provider():
-        chunks = _chunks_from_snapshot(snapshot_bundle, ticket_text)
-        proposed = planner.propose_map(
-            snapshot_id=snapshot_id,
-            problem_statement=ticket_text,
-            known_skills=list(curriculum.skills.values()),
-            retrieved_chunks=chunks,
-            project_id=snapshot_bundle.project.project_id,
-        )
-        normalized: list[ProjectSkill] = []
-        for idx, item in enumerate(proposed.items):
-            spans = [_normalize_span(s) for s in item.source_spans]
-            normalized.append(
-                item.model_copy(
-                    update={
-                        "project_skill_id": item.project_skill_id
-                        or f"ps-{session_id}-{idx}-{hashlib.sha256(item.skill_id.encode()).hexdigest()[:8]}",
-                        "source_spans": spans,
-                        "hypothesis": _ensure_hypothesis_prefix(item.hypothesis),
-                        "approval_status": "proposed",
-                    }
-                )
-            )
-        return normalized
-
     ticket_tokens = _tokenize(ticket_text)
     symbols_by_path: dict[str, list[SymbolEntry]] = {}
     for sym in snapshot_bundle.symbols:

@@ -3,7 +3,6 @@ import { forgeApi } from "../api/client";
 import type {
   DoctorResponse,
   ExplanationLocale,
-  ForgeSettings,
   ProjectRecord,
 } from "../types";
 import { CheckStatusBadge } from "./StatusBadge";
@@ -26,7 +25,6 @@ export function SystemDrawer({
   onDataChanged,
 }: SystemDrawerProps) {
   const [doctor, setDoctor] = useState<DoctorResponse | null>(null);
-  const [settings, setSettings] = useState<ForgeSettings | null>(null);
   const [timezone, setTimezone] = useState("America/Chicago");
   const [dailyMinutes, setDailyMinutes] = useState(60);
   const [explanationLocale, setExplanationLocale] = useState<ExplanationLocale>(locale);
@@ -58,7 +56,6 @@ export function SystemDrawer({
       if (cancelled) return;
       if (docRes.status === "fulfilled") setDoctor(docRes.value);
       if (setRes.status === "fulfilled") {
-        setSettings(setRes.value);
         if (typeof setRes.value.timezone === "string") setTimezone(setRes.value.timezone);
         if (typeof setRes.value.daily_minutes === "number") setDailyMinutes(setRes.value.daily_minutes);
         if (setRes.value.explanation_locale === "vi" || setRes.value.explanation_locale === "en") {
@@ -86,12 +83,11 @@ export function SystemDrawer({
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const updated = await forgeApi.updateSettings({
+      await forgeApi.updateSettings({
         timezone: timezone.trim(),
         daily_minutes: dailyMinutes,
         explanation_locale: explanationLocale,
       });
-      setSettings(updated);
       onLocaleChange(explanationLocale);
       setStatusMessage("Settings saved.");
     } catch (err) {
@@ -241,11 +237,6 @@ export function SystemDrawer({
                 onChange={(e) => setDailyMinutes(Number(e.target.value))}
               />
             </div>
-            {settings?.providers && (
-              <p className="muted-text">
-                Provider active: {settings.providers.active || "none (offline mode)"} · Credentials stay in env/keychain only.
-              </p>
-            )}
             <button type="submit" className="btn btn--primary" disabled={busy}>
               Save Settings
             </button>

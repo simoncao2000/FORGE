@@ -67,16 +67,6 @@ class ConsentRequiredError(ForgeError):
         super().__init__("FORGE_CONSENT_REQUIRED", message, status_code=403, details=details)
 
 
-class BudgetExceededError(ForgeError):
-    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
-        super().__init__("FORGE_BUDGET_EXCEEDED", message, status_code=429, details=details)
-
-
-class ProviderError(ForgeError):
-    def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
-        super().__init__("FORGE_PROVIDER_ERROR", message, status_code=502, details=details)
-
-
 class ExecutionUnavailableError(ForgeError):
     def __init__(self, message: str, *, details: dict[str, Any] | None = None) -> None:
         super().__init__("FORGE_EXECUTION_UNAVAILABLE", message, status_code=503, details=details)

@@ -32,7 +32,6 @@ _TABLES: dict[type[BaseModel], tuple[str, tuple[str, ...]]] = {
     models.Review: ("reviews", ("learner_id", "skill_id")),
     models.Decision: ("decisions", ("decision_id",)),
     models.Source: ("sources", ("source_id",)),
-    models.ModelCall: ("model_calls", ("call_id",)),
 }
 
 _SUBMISSION_FIELDS = ("submission_content", "submission_hash", "mode")
@@ -138,7 +137,6 @@ class ForgeRepository:
         }
         allowed = {
             models.Source: {"project_id", "learner_id"},
-            models.ModelCall: {"project_id", "skill_id"},
         }
         if scope.keys() - allowed.get(type(record), set()):
             raise ValueError("Invalid scope for this record type.")

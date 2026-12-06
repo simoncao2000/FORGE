@@ -189,9 +189,6 @@ export function App() {
                 tone={health.isolation_ready ? "success" : "warning"}
               />
             )}
-            {health && !health.offline_mode && health.provider_active && (
-              <StatusBadge symbol="●" label={`Provider: ${health.provider_active}`} tone="info" />
-            )}
           </div>
         </div>
       </header>
@@ -218,7 +215,6 @@ export function App() {
         {surface === "project" && (
           <ProjectLab
             locale={locale}
-            offlineMode={Boolean(health?.offline_mode)}
             projects={projects}
             activeProjectId={activeProjectId}
             activeSession={activeSession}

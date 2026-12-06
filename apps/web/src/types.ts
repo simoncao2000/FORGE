@@ -39,8 +39,6 @@ export type SessionStage =
 export interface HealthResponse {
   status: string;
   version: string;
-  offline_mode: boolean;
-  provider_active: string | null;
   isolation_ready: boolean;
 }
 
@@ -57,10 +55,6 @@ export interface ForgeSettings {
   locale: string;
   explanation_locale: ExplanationLocale;
   daily_minutes: number;
-  providers?: {
-    active?: string | null;
-    consent_granted?: boolean;
-  };
   runner?: {
     mode?: string;
     network?: boolean;
@@ -86,7 +80,6 @@ export interface DoctorResponse {
   python: string;
   sqlite_fts5: boolean | string;
   isolation: Record<string, unknown> | string;
-  provider: Record<string, unknown> | string | null;
   data_dir: string;
   checks: DoctorCheck[];
 }
@@ -397,16 +390,6 @@ export interface HintResponse {
   hint_level: HintLevel;
   hint_text: string;
   conversion_required?: boolean;
-}
-
-export interface TutorAskResponse {
-  action_kind: string;
-  message: string;
-  observed_facts: string[];
-  model_opinion?: string | null;
-  citations: Array<{ source_kind: string; ref: string; span_start?: number | null; span_end?: number | null }>;
-  offline: boolean;
-  blocked: boolean;
 }
 
 export interface InterviewScenario {

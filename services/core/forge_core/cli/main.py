@@ -21,9 +21,9 @@ from forge_core.services import ForgeService
 _LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 _GATE_TEST_MAP: list[tuple[str, str, tuple[str, ...]]] = [
-    ("A01", "Offline operation without model provider", ("test_a01_offline_without_provider",)),
-    ("A02", "Configured real provider HTTP transport & live smoke", ("test_a02_real_http_transport_and_usage", "test_a02_live_provider_smoke")),
-    ("A03", "Malformed JSON, timeout, and rate-limit handling", ("test_a03_malformed_json_timeout_rate_limit",)),
+    ("A01", "Local operation with no model provider", ("test_a01_local_operation_without_model_provider",)),
+    ("A02", "External agent drives a loop through the tool contract", ("test_a02_external_agent_drives_loop_through_tool_contract",)),
+    ("A03", "Malformed agent proposal leaves no phantom state", ("test_a03_malformed_agent_proposal_leaves_no_phantom_state",)),
     ("A04", "Read-only repo import excluding symlinks & secrets", ("test_a04_readonly_repo_import_excludes_symlinks_and_secrets",)),
     ("A05", "Prompt injection treated strictly as untrusted data", ("test_a05_prompt_injection_data_only",)),
     ("A06", "Curriculum rejects cyclic & missing prerequisites", ("test_a06_curriculum_rejects_cyclic_and_missing_prerequisites",)),
@@ -42,7 +42,7 @@ _GATE_TEST_MAP: list[tuple[str, str, tuple[str, ...]]] = [
     ("A19", "Lab quarantine rejects defective & malicious manifests", ("test_a19_quarantine_rejects_defective_and_malicious_labs",)),
     ("A20", "Forged stdout cannot pass black-box controller", ("test_a20_forged_stdout_cannot_pass",)),
     ("A21", "Infrastructure error keeps attempt retryable with zero penalty", ("test_a21_infra_error_preserves_retryable_state",)),
-    ("A22", "Invalid citations rejected & test disagreement kept provisional", ("test_a22_invalid_citation_and_test_disagreement",)),
+    ("A22", "Agent judgment cannot claim or override verification", ("test_a22_agent_judgment_cannot_claim_or_override_verification",)),
     ("A23", "Postgres RLS two-user isolation lab", ("test_a23_postgres_rls_pack_fixture_and_two_user_contract", "test_a23_postgres_rls_owner_and_cross_user")),
     ("A24", "Simulated AWS/PDFium labels vs real pypdfium2 execution", ("test_a24_simulated_labels_vs_real_pypdfium2_execution", "test_a24_simulated_and_real_pdfium_labels")),
     ("A25", "Rust compilation & isolated execution", ("test_a25_rust_solutions_compile_and_verify_negative_mutations", "test_ts_and_a25_rust_blackbox_execution")),
@@ -219,7 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1).")
     serve_p.add_argument("--port", type=int, default=8420, help="Bind port (default: 8420).")
 
-    doc_p = subparsers.add_parser("doctor", help="Inspect toolchains, Docker isolation, DB, and provider status.")
+    doc_p = subparsers.add_parser("doctor", help="Inspect toolchains, Docker isolation, and DB status.")
     doc_p.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     proj_p = subparsers.add_parser("project", help="Import or refresh local Git repositories read-only.")
@@ -378,10 +378,6 @@ def main(argv: list[str] | None = None) -> int:
                 for img, ready in iso["images_ready"].items():
                     digest = iso["image_digests"].get(img, "missing")
                     print(f"  - {img}: ready={ready} digest={digest}")
-                prov = report["provider"]
-                print(
-                    f"Provider: offline={prov['offline']} active={prov['active']} consent={prov['consent_granted']}"
-                )
                 if report["remediation"]:
                     print("Remediation:")
                     for hint in report["remediation"]:
@@ -409,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.json:
                 _print_json(mission)
             else:
-                print(f"Daily Mission ({mission['available_minutes']} min, offline={mission['offline']})")
+                print(f"Daily Mission ({mission['available_minutes']} min)")
                 rec = mission.get("recommended_next")
                 if rec:
                     print(

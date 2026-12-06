@@ -133,8 +133,6 @@ function createMockApi() {
       return jsonResponse({
         status: "ok",
         version: "1.0.0",
-        offline_mode: true,
-        provider_active: null,
         isolation_ready: true,
       });
     }
@@ -404,18 +402,6 @@ function createMockApi() {
       });
     }
 
-    if (url === "/api/v1/tutor/ask" && method === "POST") {
-      return jsonResponse({
-        action_kind: "offline_fallback",
-        message: "Offline local mode: consult cached PDFium handle lifecycle doc.",
-        observed_facts: ["Cached doc: pdfium-2026"],
-        model_opinion: null,
-        citations: [{ source_kind: "doc_chunk", ref: "https://pdfium.googlesource.com/pdfium/" }],
-        offline: true,
-        blocked: false,
-      });
-    }
-
     if (url === "/api/v1/interviews/scenarios") {
       return jsonResponse({
         scenarios: [
@@ -638,11 +624,9 @@ function createMockApi() {
         python: "3.13.0",
         sqlite_fts5: true,
         isolation: { available: true },
-        provider: null,
         data_dir: "/tmp/forge-data",
         checks: [
           { name: "docker_isolation", status: "pass", detail: "Docker --network=none verified" },
-          { name: "model_provider", status: "blocked", detail: "No API key configured (offline mode)" },
         ],
       });
     }
@@ -653,7 +637,6 @@ function createMockApi() {
         locale: "en",
         explanation_locale: "en",
         daily_minutes: 60,
-        providers: { active: null, consent_granted: false },
       });
     }
 
@@ -896,9 +879,9 @@ describe("FORGE UI Accessibility & Workflow Conformance (A32)", () => {
     expect(within(feedbackRegion).getByText(/2\/2 simulator assertions passed in 42ms/i)).toBeInTheDocument();
     expect(within(feedbackRegion).getByText(/Consider adding cache eviction cap/i)).toBeInTheDocument();
 
-    // Without a provider the in-app tutor is optional: point to the connected agent instead
+    // FORGE has no in-app tutor: point to the connected agent instead
     expect(screen.queryByRole("button", { name: "Ask Tutor" })).not.toBeInTheDocument();
-    expect(screen.getByText(/in-app tutor is optional and not configured/i)).toBeInTheDocument();
+    expect(screen.getByText(/FORGE has no in-app tutor/i)).toBeInTheDocument();
 
     // Switch to Evidence Journal -> ML Lab -> Portfolio Export
     await user.click(screen.getByRole("button", { name: "Evidence Journal" }));
@@ -1073,15 +1056,14 @@ describe("FORGE UI Accessibility & Workflow Conformance (A32)", () => {
         });
 
       if (url.endsWith("/api/v1/health")) {
-        return okJson({ status: "ok", version: "1.0.0", offline: true, runner_available: true });
+        return okJson({ status: "ok", version: "1.0.0", runner_available: true });
       }
       if (url.endsWith("/api/v1/session/bootstrap")) {
-        return okJson({ session_token: "s1", csrf_token: "c1", offline: true, learner_initialized: true });
+        return okJson({ session_token: "s1", csrf_token: "c1", learner_initialized: true });
       }
       if (url.endsWith("/api/v1/settings") && method === "GET") {
         return okJson({
           config: { learner: { timezone: "America/Chicago", locale: "en", explanation_locale: "en", daily_minutes: 60 } },
-          offline: true,
         });
       }
       if (url.endsWith("/api/v1/settings") && method === "PUT") {

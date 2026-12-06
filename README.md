@@ -5,7 +5,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![TypeScript + React](https://img.shields.io/badge/ui-React%2019%20%2B%20TypeScript-3178C6.svg)](apps/web/package.json)
 
-Local-first adaptive engineering mentor driven by the coding agent you already use. Your agent (Claude Code, Codex, Antigravity, OpenCode, any MCP client) teaches; FORGE validates and decides. A deterministic Bayesian Knowledge Tracing (BKT), spaced-review, and evidence-policy engine controls mastery progression, isolated runners verify code, and every grade names its evidence source. No API key is needed inside FORGE.
+Local-first adaptive engineering mentor driven by the coding agent you already use. Your agent (Claude Code, Codex, Antigravity, OpenCode, any MCP client) teaches; FORGE validates and decides. A deterministic Bayesian Knowledge Tracing (BKT), spaced-review, and evidence-policy engine controls mastery progression, isolated runners verify code, and every grade names its evidence source. FORGE contains no in-app LLM integration and makes no outbound model calls.
 
 ## Use with your coding agent
 
@@ -23,7 +23,7 @@ Coding agent -> stdio MCP (forge mcp) / CLI (forge tool) -> ForgeService
 React companion dashboard (apps/web) -> Loopback FastAPI + CSRF/Session Middleware -> ForgeService
       -> Curriculum DAG & 8 Content Packs (50 skills)
       -> Deterministic BKT + Mastery Policy + ZoneInfo Spaced Scheduler
-      -> FTS5 SourceIndex (SSRF-safe opt-in fetch) + optional ProviderGateway (in-app tutor)
+      -> FTS5 SourceIndex (SSRF-safe opt-in fetch)
       -> Read-Only Git Snapshot Indexer, Handoff & Diff-Import Workflow
       -> TrustedTestController -> Isolated Docker Runners (--network=none)
       -> SQLite (WAL + FTS5) + Append-Only Evidence Ledger
@@ -105,16 +105,16 @@ forge serve --host 127.0.0.1 --port 8420
 
 ## Security, Privacy & Scope
 
-- **Offline-first & zero stored secrets:** Default [forge.example.yaml](forge.example.yaml) sets `providers.active: null`, `consent_granted: false`, and `telemetry: false`. Credentials are read only from environment variables (`api_key_env`), never stored in config files, exports, or `model_calls`.
+- **Local-first & zero stored secrets:** Default [forge.example.yaml](forge.example.yaml) sets `telemetry: false` and `remote_source_transmission: false`. FORGE makes no outbound model calls and rejects embedded credential keys in config files while redacting secrets from repository snapshots and portfolio exports.
 - **Untrusted input boundaries:** Repository files, fetched docs, test `stdout`, and LLM outputs are framed as untrusted data. Black-box container suites are evaluated on the host outside `/workspace` so forged `stdout` cannot pass tests.
 - **V2 exclusions (`SPEC.md` §16):** Trained logistic KT experiment (§7.4), IDE extensions, live agent auto-launch, Jira/Notion integrations, vector DBs, and FSRS schedulers are excluded from v1.
 
 ## Verification Status
 
 Latest verified release run on macOS arm64 (Python 3.13.13, Docker 28.4.0):
-- `pytest -q`: `95 passed, 1 skipped` (`test_a02_live_provider_smoke` blocked without `FORGE_LIVE_PROVIDER_TEST=1` and API credentials).
+- `pytest -q`: `109 passed, 0 skipped`.
 - `apps/web` (`pnpm typecheck && pnpm test --run && pnpm build`): `0` TS errors, `5 passed` (`A32` keyboard/ARIA accessibility tests).
-- `forge verify`: `31 PASSED, 0 FAILED, 1 BLOCKED` across `A01`–`A32`.
+- `forge verify`: `32 PASSED, 0 FAILED, 0 BLOCKED` across `A01`–`A32`.
 - `scripts/measure_perf.py` (`A31`): `2.13s` live server cold start (`< 10s`), `133.7 MiB` idle RSS (`< 1024 MiB`), `0.0053s` 1,000-skill plan (`< 1s`).
 
 ## Documentation

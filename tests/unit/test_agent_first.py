@@ -15,9 +15,7 @@ QUALITATIVE_EXERCISE = "backend-recall-transactions@1"
 
 @pytest.fixture()
 def svc(tmp_path: Path) -> ForgeService:
-    service = ForgeService(forge_home=tmp_path / "home")
-    assert not service.gateway.has_active_provider()
-    return service
+    return ForgeService(forge_home=tmp_path / "home")
 
 
 def _submitted_qualitative(svc: ForgeService, *, agent: str = "agent-a", independent: bool = False) -> dict:
@@ -39,7 +37,7 @@ def test_agent_client_must_be_short_slug(svc: ForgeService) -> None:
             svc.start_session(agent_client=bad)
 
 
-def test_qualitative_submit_without_provider_waits_for_proposal(svc: ForgeService) -> None:
+def test_qualitative_submit_waits_for_agent_proposal(svc: ForgeService) -> None:
     grade = _submitted_qualitative(svc)["submit"]["grade"]
     assert grade["result"] == "pending"
     assert grade["provisional"] is True
@@ -182,6 +180,99 @@ def test_migration_backfills_evidence_source(tmp_path: Path) -> None:
         "g-manual": "learner_self_attestation",
         "g-model": "model_judgment",
     }
+
+
+def test_migration_003_drops_provider_telemetry_and_keeps_data(tmp_path: Path) -> None:
+    import sqlite3
+
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    db_path = home / "forge.db"
+    migrations_dir = Path(__file__).resolve().parents[2] / "services/core/forge_core/storage/migrations"
+
+    # Build a fresh database using only migrations 001 + 002 (pre-003 schema).
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY)")
+        for fname in ("001_initial.sql", "002_agent_first.sql"):
+            conn.executescript((migrations_dir / fname).read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO schema_migrations (filename) VALUES (?)", (fname,))
+        now = "2026-01-15T12:00:00+00:00"
+        conn.execute(
+            "INSERT INTO learners (learner_id, locale, explanation_locale, timezone, goals, preferences, created_at) "
+            "VALUES ('learner-default', 'en', 'en', 'America/Chicago', '[]', '{}', ?)",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO skills (skill_id, pack_id, title, description, track, current_version, is_practical) "
+            "VALUES ('backend.transactions.isolation', '02_backend_supabase', 'Transactions', 'Isolation', 'backend', 1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO skill_versions (skill_version_id, skill_id, version, objectives, prerequisite_ids, "
+            "sources, misconceptions, content_hash) "
+            "VALUES ('backend.transactions.isolation@1', 'backend.transactions.isolation', 1, '[]', '[]', '[]', '[]', 'h1')"
+        )
+        conn.execute(
+            "INSERT INTO exercise_versions (exercise_version_id, exercise_id, skill_id, skill_version, version, kind, "
+            "difficulty, expected_minutes, runner, verification_kind, prompt, hints, rubric, fixture_hash, test_hash, "
+            "rubric_hash, quarantine_status, is_diagnostic, is_transfer, is_recall) "
+            "VALUES ('backend-recall-transactions@1', 'backend-recall-transactions', 'backend.transactions.isolation', "
+            "1, 1, 'recall', 1, 5, 'manual', 'rubric_only', 'Explain ACID.', '{}', '{}', 'f', 't', 'r', 'approved', "
+            "0, 0, 1)"
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, learner_id, budget_minutes, stage, state, task_plan, started_at, "
+            "updated_at, agent_client, context_summary) "
+            "VALUES ('sess-1', 'learner-default', 30, 'practice', 'active', '[]', ?, ?, 'codex', 'Handoff note.')",
+            (now, now),
+        )
+        conn.execute(
+            "INSERT INTO attempts (attempt_id, session_id, learner_id, exercise_version_id, skill_id, mode, "
+            "is_assisted, highest_hint_level, hint_history, solution_revealed, state, draft_content, "
+            "submission_content, submission_hash, self_attestation, docs_policy, assessment_kind, created_at, "
+            "submitted_at, updated_at, submission_locked) "
+            "VALUES ('att-1', 'sess-1', 'learner-default', 'backend-recall-transactions@1', "
+            "'backend.transactions.isolation', 'practice', 0, 'H0', '[]', 0, 'graded', '', 'Atomicity.', 'hash-1', "
+            "'independent', 'none', 'practice', ?, ?, ?, 1)",
+            (now, now, now),
+        )
+        conn.execute(
+            "INSERT INTO grades (grade_id, attempt_id, rubric_version, evidence, result, correct, uncertainty, "
+            "disagreement_flag, provisional, feedback, observed_facts, created_at, evidence_source) "
+            "VALUES ('grade-1', 'att-1', 'r1', '[]', 'pending', NULL, 'high', 0, 1, 'Awaiting proposal.', '[]', ?, "
+            "'model_judgment')",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO learning_events (event_id, learner_id, event_type, payload, schema_version, occurred_at, "
+            "idempotency_key) VALUES ('ev-1', 'learner-default', 'AttemptSubmitted', '{\"attempt_id\":\"att-1\"}', "
+            "1, ?, 'idem-1')",
+            (now,),
+        )
+        conn.execute(
+            "INSERT INTO model_calls (call_id, learner_id, role, provider, model, duration_ms, status, created_at) "
+            "VALUES ('call-1', 'learner-default', 'tutor', 'fake', 'fake-v1', 5, 'ok', ?)",
+            (now,),
+        )
+        conn.commit()
+        pre_tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        pre_indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        assert "model_calls" in pre_tables
+        assert "model_calls_learner_id_idx" in pre_indexes
+
+    # Opening ForgeService runs migration 003 against the 001+002 database.
+    svc = ForgeService(forge_home=home)
+    with svc.db.connection() as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        applied = {row[0] for row in conn.execute("SELECT filename FROM schema_migrations")}
+        events_count = conn.execute("SELECT COUNT(*) FROM learning_events WHERE event_id = 'ev-1'").fetchone()[0]
+    assert "model_calls" not in tables
+    assert not any(idx.startswith("model_calls_") for idx in indexes)
+    assert {"001_initial.sql", "002_agent_first.sql", "003_drop_model_calls.sql"} <= applied
+    assert events_count == 1
+    assert svc.get_session("sess-1")["context_summary"] == "Handoff note."
+    assert svc.get_attempt("att-1")["grades"][-1]["result"] == "pending"
 
 
 def test_cli_tool_command_is_a_peer_adapter(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

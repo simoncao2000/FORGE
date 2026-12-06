@@ -284,7 +284,6 @@ p {
 .meter-card__top,
 .task-card__header,
 .compact-list__row,
-.tutor-box__header,
 .drawer__header {
   display: flex;
   justify-content: space-between;

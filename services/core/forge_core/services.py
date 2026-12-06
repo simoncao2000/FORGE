@@ -1,4 +1,4 @@
-"""Unified application service wiring FORGE domain, storage, learning, tutoring, runner, and export."""
+"""Unified application service wiring FORGE domain, storage, learning, runner, and export."""
 
 from __future__ import annotations
 
@@ -52,7 +52,6 @@ from forge_core.domain.state_machines import (
 from forge_core.errors import (
     ExecutionUnavailableError,
     NotFoundError,
-    ProviderError,
     StateTransitionError,
     ValidationError,
 )
@@ -71,15 +70,13 @@ from forge_core.projects.workflow import (
     import_commit_diff,
     propose_project_skills,
 )
-from forge_core.retrieval.source_index import RetrievedChunk, SourceIndex
+from forge_core.retrieval.source_index import SourceIndex
 from forge_core.runner.controller import TrustedTestController, resolve_trusted_template
 from forge_core.runner.isolation import check_isolation
 from forge_core.runner.postgres_runner import PostgresRLSRunner
 from forge_core.storage.db import Database
 from forge_core.storage.evidence_store import EvidenceStore, ReplayReducer
 from forge_core.storage.repositories import ForgeRepository, _upsert
-from forge_core.tutoring.provider import ModelProvider, ProviderGateway, build_provider_from_config
-from forge_core.tutoring.roles import Assessor, CurriculumPlanner, Tutor, TutorContext
 
 DEFAULT_LEARNER_ID = "learner-default"
 
@@ -198,7 +195,6 @@ class ForgeService:
         *,
         repo_root: Path | str | None = None,
         config: ForgeConfig | None = None,
-        providers: Mapping[str, ModelProvider] | None = None,
     ) -> None:
         self.forge_home = (
             Path(forge_home).expanduser().resolve() if forge_home is not None else get_forge_home()
@@ -227,13 +223,6 @@ class ForgeService:
             postgres_runner=self.postgres_runner,
         )
 
-        self._provider_override = dict(providers) if providers is not None else None
-        self.gateway = self._build_gateway()
-        self.tutor = Tutor(self.gateway)
-        self.planner = CurriculumPlanner(self.gateway)
-        self.assessor = Assessor(self.gateway)
-        self._isolation_ready_cache = None
-
         self._runs_lock = threading.Lock()
         self._active_cancel_events: dict[str, threading.Event] = {}
         self._isolation_ready_cache: bool | None = None
@@ -244,17 +233,6 @@ class ForgeService:
             iso = check_isolation(self.config.runner)
             self._isolation_ready_cache = bool(iso.available and all(iso.images_ready.values()))
         return self._isolation_ready_cache
-
-    def _build_gateway(self) -> ProviderGateway:
-        if self._provider_override is not None:
-            return ProviderGateway(self.config, providers=self._provider_override, call_recorder=self.repo)
-        built: dict[str, ModelProvider] = {}
-        pcfg = self.config.providers
-        if pcfg.active and pcfg.active in pcfg.configs:
-            endpoint = pcfg.configs[pcfg.active]
-            if endpoint.kind == "fake" or (pcfg.consent_granted and pcfg.active in pcfg.allowed):
-                built[pcfg.active] = build_provider_from_config(pcfg.active, endpoint)
-        return ProviderGateway(self.config, providers=built, call_recorder=self.repo)
 
     def _sync_curriculum(self) -> None:
         with self.db.transaction() as conn:
@@ -396,7 +374,6 @@ class ForgeService:
             "skills_count": len(self.curriculum.skills),
             "exercises_count": len(self.curriculum.exercises),
             "sources_count": len(self.curriculum.sources),
-            "offline": not self.gateway.has_active_provider(),
         }
 
     def doctor(self) -> dict[str, Any]:
@@ -414,12 +391,6 @@ class ForgeService:
         writable = os.access(self.forge_home, os.W_OK)
         isolation = check_isolation(self.config.runner)
         self._isolation_ready_cache = bool(isolation.available and all(isolation.images_ready.values()))
-
-        pcfg = self.config.providers
-        active_ep = pcfg.configs.get(pcfg.active) if pcfg.active else None
-        api_key_env = active_ep.api_key_env if active_ep else None
-        api_key_present = bool(os.environ.get(api_key_env)) if api_key_env else None
-        provider_online = self.gateway.has_active_provider() and (api_key_present is not False)
 
         toolchains = {
             "git": shutil.which("git") is not None,
@@ -446,14 +417,6 @@ class ForgeService:
                 remediation.append(
                     "Build or pull missing runner images: python scripts/setup_runners.py (and docker pull postgres:16)."
                 )
-        if not provider_online:
-            unavailable.append("remote_inference_offline")
-            if pcfg.active and active_ep and api_key_env and not api_key_present:
-                remediation.append(f"Export {api_key_env} in your shell environment to enable '{pcfg.active}'.")
-            elif pcfg.active and not pcfg.consent_granted:
-                remediation.append("Grant provider consent (providers.consent_granted=true) in settings to enable inference.")
-            else:
-                remediation.append("Offline mode active: deterministic learning, labs, and review work without an LLM.")
 
         overall_ok = fts5_ok and writable and isolation.available and all(isolation.images_ready.values())
         return {
@@ -477,16 +440,6 @@ class ForgeService:
             },
             "runner_isolation": isolation.model_dump(mode="json"),
             "toolchains": toolchains,
-            "provider": {
-                "active": pcfg.active,
-                "offline": not self.gateway.has_active_provider(),
-                "consent_granted": pcfg.consent_granted,
-                "allowed": list(pcfg.allowed),
-                "endpoint_kind": active_ep.kind if active_ep else None,
-                "model": active_ep.model if active_ep else None,
-                "api_key_env": api_key_env,
-                "api_key_present": api_key_present,
-            },
             "unavailable_capabilities": unavailable,
             "remediation": remediation,
         }
@@ -705,17 +658,10 @@ class ForgeService:
             else []
         )
 
-        offline = not self.gateway.has_active_provider()
         return {
             "available_minutes": minutes,
             "timezone": tz,
             "today_local": today_local.isoformat(),
-            "offline": offline,
-            "provider_status": {
-                "offline": offline,
-                "active": self.config.providers.active,
-                "consent_granted": self.config.providers.consent_granted,
-            },
             "current_project": current_project.model_dump(mode="json") if current_project else None,
             "recommended_next": enriched_tasks[0] if enriched_tasks else None,
             "plan": {
@@ -975,7 +921,6 @@ class ForgeService:
             bundle,
             self.curriculum,
             query,
-            planner=self.planner,
             session_id="proj",
         )
         existing_status = {
@@ -1675,7 +1620,6 @@ class ForgeService:
         attempt: models.Attempt,
         exercise: models.ExerciseVersion,
         run_result: models.Run | None,
-        submission_text: str,
         supersedes_grade_id: str | None = None,
     ) -> models.Grade:
         now_iso = _now_iso()
@@ -1707,27 +1651,6 @@ class ForgeService:
                     created_at=now_iso,
                     evidence_source=run_result.verification_kind,
                 )
-
-            if self.gateway.has_active_provider():
-                try:
-                    chunks = self.source_index.search(exercise.skill_id, limit=3)
-                    graded = self.assessor.grade(
-                        attempt,
-                        exercise,
-                        exercise.rubric,
-                        run_result,
-                        chunks,
-                        submission_text,
-                        solution_text=self._read_solution_text(exercise),
-                    )
-                    return graded.model_copy(
-                        update={
-                            "supersedes_grade_id": supersedes_grade_id,
-                            "evidence_source": run_result.verification_kind,
-                        }
-                    )
-                except ProviderError as exc:
-                    observed_facts.append(f"assessor_provider_fallback={exc.code}")
 
             passed = run_result.outcome == RunOutcome.PASSED
             criteria = exercise.rubric.get("criteria", []) if isinstance(exercise.rubric, Mapping) else []
@@ -1764,53 +1687,22 @@ class ForgeService:
                 evidence_source=run_result.verification_kind,
             )
 
-        # Qualitative exercise: judged by a model. FORGE never requires its own provider here;
-        # without one, the grade waits for an external agent's provisional proposal.
-        if not self.gateway.has_active_provider():
-            return models.Grade(
-                grade_id=grade_id,
-                attempt_id=attempt.attempt_id,
-                rubric_version=rubric_version,
-                result="pending",
-                uncertainty="high",
-                provisional=True,
-                feedback=(
-                    "Awaiting qualitative assessment. An agent may propose a provisional judgment; "
-                    "it never awards mastery on its own."
-                ),
-                observed_facts=[*observed_facts, "assessor=none"],
-                supersedes_grade_id=supersedes_grade_id,
-                created_at=now_iso,
-            )
-        chunks = self.source_index.search(exercise.skill_id, limit=4)
-        try:
-            graded = self.assessor.grade(
-                attempt,
-                exercise,
-                exercise.rubric,
-                None,
-                chunks,
-                submission_text,
-                solution_text=self._read_solution_text(exercise),
-            )
-            return graded.model_copy(update={"supersedes_grade_id": supersedes_grade_id})
-        except ProviderError as exc:
-            observed_facts.append(f"assessor_provider_error={exc.code}")
-            return models.Grade(
-                grade_id=grade_id,
-                attempt_id=attempt.attempt_id,
-                rubric_version=rubric_version,
-                evidence=[],
-                result="pending",
-                correct=None,
-                uncertainty="high",
-                disagreement_flag=False,
-                provisional=True,
-                feedback=f"Qualitative assessment pending due to provider error: {exc.message}",
-                observed_facts=observed_facts,
-                supersedes_grade_id=supersedes_grade_id,
-                created_at=now_iso,
-            )
+        # Qualitative exercise: the grade waits for an external agent's provisional proposal.
+        return models.Grade(
+            grade_id=grade_id,
+            attempt_id=attempt.attempt_id,
+            rubric_version=rubric_version,
+            result="pending",
+            uncertainty="high",
+            provisional=True,
+            feedback=(
+                "Awaiting qualitative assessment. An agent may propose a provisional judgment; "
+                "it never awards mastery on its own."
+            ),
+            observed_facts=[*observed_facts, "assessment=awaiting_agent_proposal"],
+            supersedes_grade_id=supersedes_grade_id,
+            created_at=now_iso,
+        )
 
     def submit_attempt(
         self,
@@ -1976,7 +1868,6 @@ class ForgeService:
             attempt=attempt,
             exercise=exercise,
             run_result=run_obj,
-            submission_text=raw_text,
         )
         self.repo.upsert(grade)
 
@@ -2153,7 +2044,6 @@ class ForgeService:
                 attempt=attempt,
                 exercise=exercise,
                 run_result=runs[-1] if runs else None,
-                submission_text=attempt.submission_content or "",
                 supersedes_grade_id=prior_grade.grade_id if prior_grade else None,
             )
         return self._record_regrade(attempt, new_grade, prior_grade, reason=reason or "regrade")
@@ -2368,78 +2258,8 @@ class ForgeService:
         raise NotFoundError(f"No active or recorded run '{run_id}'.")
 
     # ------------------------------------------------------------------
-    # Tutor, Retrieval, Reviews, Interviews, Evidence, ML Lab
+    # Retrieval, Reviews, Interviews, Evidence, ML Lab
     # ------------------------------------------------------------------
-
-    def ask_tutor(
-        self,
-        *,
-        attempt_id: str | None = None,
-        question: str = "",
-        skill_id: str | None = None,
-        mode: str | AssistanceMode | None = None,
-        session_id: str | None = None,
-        hint_level: str | HintLevel = HintLevel.H0,
-    ) -> dict[str, Any]:
-        learner = self.ensure_learner()
-        attempt: models.Attempt | None = None
-        exercise: models.ExerciseVersion | None = None
-        project_id: str | None = None
-
-        if attempt_id is not None:
-            attempt = self.repo.get(models.Attempt, attempt_id)
-            if attempt is None:
-                raise NotFoundError(f"Unknown attempt '{attempt_id}'.")
-            exercise = self._resolve_exercise(attempt.exercise_version_id)
-            skill_id = attempt.skill_id
-            session_id = session_id or attempt.session_id
-            effective_mode = (
-                AssistanceMode.PRACTICE
-                if (attempt.mode == AssistanceMode.INDEPENDENT and attempt.is_assisted)
-                else attempt.mode
-            )
-            effective_hint = attempt.highest_hint_level
-        else:
-            effective_mode = (
-                mode
-                if isinstance(mode, AssistanceMode)
-                else (AssistanceMode(mode) if mode else AssistanceMode.TUTOR)
-            )
-            effective_hint = hint_level if isinstance(hint_level, HintLevel) else HintLevel(hint_level)
-
-        if session_id is not None:
-            sess = self.repo.get(models.Session, session_id)
-            if sess is not None:
-                project_id = sess.project_id
-
-        search_terms = [question.strip()]
-        if skill_id and skill_id in self.curriculum.skills:
-            sk = self.curriculum.skills[skill_id]
-            search_terms.append(f"{sk.title} {sk.description}")
-        query = " ".join(t for t in search_terms if t).strip()
-        chunks: list[RetrievedChunk] = (
-            self.source_index.search(query, project_id=project_id, limit=5) if query else []
-        )
-        if not chunks and skill_id:
-            chunks = self.source_index.search(skill_id, limit=5)
-
-        solution_text = (
-            self._read_solution_text(exercise)
-            if exercise is not None and effective_mode != AssistanceMode.INDEPENDENT
-            else None
-        )
-        ctx = TutorContext(
-            learner_question=question,
-            exercise=exercise,
-            hint_level=effective_hint,
-            retrieved_chunks=chunks,
-            solution_text=solution_text,
-            explanation_locale=learner.explanation_locale,
-            learner_id=learner.learner_id,
-            session_id=session_id,
-        )
-        action = self.tutor.next(ctx, mode=effective_mode)
-        return action.model_dump(mode="json")
 
     def search_sources(
         self,
@@ -2604,7 +2424,7 @@ class ForgeService:
             "scenario": chosen,
             **started,
             "independent_rules": (
-                "Independent interview mode: AI hints, tutor generation, and solution retrieval are disabled. "
+                "Independent interview mode: agent hints, generated answers, and solution retrieval are disabled. "
                 "Results distinguish verified execution, rubric judgments, and learner declarations."
             ),
         }
@@ -2805,7 +2625,6 @@ class ForgeService:
         return {
             "config": self.config.model_dump(mode="json"),
             "policy_version": self.config.policy_version(),
-            "offline": not self.gateway.has_active_provider(),
             "learner": learner.model_dump(mode="json") if learner else None,
         }
 
@@ -2822,10 +2641,6 @@ class ForgeService:
         save_config(new_cfg, forge_home=self.forge_home)
         self.config = new_cfg
         self.scheduler = Scheduler(self.config)
-        self.gateway = self._build_gateway()
-        self.tutor = Tutor(self.gateway)
-        self.planner = CurriculumPlanner(self.gateway)
-        self.assessor = Assessor(self.gateway)
         self._isolation_ready_cache = None
 
         learner = self.get_active_learner()

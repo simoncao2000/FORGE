@@ -11,7 +11,6 @@ import type {
   SessionRecord,
   SessionStage,
   SubmitAttemptResponse,
-  TutorAskResponse,
 } from "../types";
 import { MasteryBadge, StatusBadge, VerificationBadge } from "./StatusBadge";
 
@@ -29,7 +28,6 @@ interface ExerciseWorkspaceProps {
   exercise: ExerciseVersion | null;
   session: SessionRecord | null;
   locale: ExplanationLocale;
-  offlineMode: boolean;
   projectId?: string;
   onSessionChange: (session: SessionRecord) => void;
   onCompleted?: () => void;
@@ -39,7 +37,6 @@ export function ExerciseWorkspace({
   exercise,
   session,
   locale,
-  offlineMode,
   projectId,
   onSessionChange,
   onCompleted,
@@ -58,8 +55,6 @@ export function ExerciseWorkspace({
   const [pendingConversionHint, setPendingConversionHint] = useState<HintLevel | null>(null);
 
   const [submitResult, setSubmitResult] = useState<SubmitAttemptResponse | null>(null);
-  const [tutorQuestion, setTutorQuestion] = useState("");
-  const [tutorReply, setTutorReply] = useState<TutorAskResponse | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -71,7 +66,6 @@ export function ExerciseWorkspace({
     setHints([]);
     setPendingConversionHint(null);
     setSubmitResult(null);
-    setTutorReply(null);
     setStatusMessage(null);
     setErrorMessage(null);
     if (exercise?.is_diagnostic) {
@@ -247,25 +241,6 @@ export function ExerciseWorkspace({
       onCompleted?.();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "Regrade failed.");
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleAskTutor = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!tutorQuestion.trim()) return;
-    setBusyAction("tutor");
-    setErrorMessage(null);
-    try {
-      const res = await forgeApi.askTutor({
-        attempt_id: attempt?.attempt_id,
-        skill_id: exercise?.skill_id,
-        question: tutorQuestion.trim(),
-      });
-      setTutorReply(res);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Tutor request failed.");
     } finally {
       setBusyAction(null);
     }
@@ -655,71 +630,10 @@ export function ExerciseWorkspace({
             </div>
           )}
 
-          {offlineMode ? (
-            <div className="tutor-box" role="note">
-              <h4>{copy.project.tutorTitle}</h4>
-              <p className="muted-text">{copy.tutorOptionalNote}</p>
-            </div>
-          ) : (
-          <form className="tutor-box" onSubmit={(e) => void handleAskTutor(e)}>
-            <div className="tutor-box__header">
-              <h4>{copy.project.tutorTitle}</h4>
-            </div>
-            <div className="inline-form">
-              <label htmlFor="tutor-question" className="sr-only">
-                Ask tutor a question
-              </label>
-              <input
-                id="tutor-question"
-                type="text"
-                value={tutorQuestion}
-                onChange={(e) => setTutorQuestion(e.target.value)}
-                placeholder="Ask a conceptual question about this skill or error..."
-              />
-              <button type="submit" className="btn btn--secondary" disabled={busyAction === "tutor"}>
-                {busyAction === "tutor" ? "Asking..." : "Ask Tutor"}
-              </button>
-            </div>
-            {tutorReply && (
-              <div className="tutor-reply" aria-live="polite">
-                <div className="tutor-reply__badges">
-                  <StatusBadge
-                    symbol={tutorReply.blocked ? "⊘" : tutorReply.offline ? "◈" : "▤"}
-                    label={
-                      tutorReply.blocked
-                        ? "Blocked by Mode Policy"
-                        : tutorReply.offline
-                          ? "Offline Local Fallback"
-                          : tutorReply.action_kind
-                    }
-                    tone={tutorReply.blocked || tutorReply.offline ? "warning" : "info"}
-                  />
-                </div>
-                <p>{tutorReply.message}</p>
-                {tutorReply.observed_facts.length > 0 && (
-                  <div>
-                    <strong>Observed facts:</strong>
-                    <ul>
-                      {tutorReply.observed_facts.map((fact, idx) => (
-                        <li key={idx}>{fact}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {tutorReply.model_opinion && (
-                  <p>
-                    <strong>Model opinion:</strong> {tutorReply.model_opinion}
-                  </p>
-                )}
-                {tutorReply.citations.length > 0 && (
-                  <p className="muted-text">
-                    Citations: {tutorReply.citations.map((c) => c.ref).join(", ")}
-                  </p>
-                )}
-              </div>
-            )}
-          </form>
-          )}
+          <div className="tutor-box" role="note">
+            <h4>{copy.project.agentHelpTitle}</h4>
+            <p className="muted-text">{copy.agentHelpNote}</p>
+          </div>
         </div>
       )}
     </section>

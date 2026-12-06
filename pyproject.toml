@@ -66,6 +66,5 @@ pythonpath = ["services/core"]
 addopts = "-ra"
 markers = [
     "docker: requires local Docker daemon and pinned runner images",
-    "live_provider: requires explicit remote provider API credentials and consent",
     "postgres: requires Docker postgres:16 runner",
 ]

@@ -96,15 +96,6 @@ class AttemptRegradeRequest(_StrictRequest):
     reason: str | None = None
 
 
-class TutorAskRequest(_StrictRequest):
-    attempt_id: str | None = None
-    question: str = ""
-    skill_id: str | None = None
-    mode: AssistanceMode | None = None
-    session_id: str | None = None
-    hint_level: HintLevel = HintLevel.H0
-
-
 class InterviewStartRequest(_StrictRequest):
     project_id: str | None = None
     minutes: int = Field(default=20, ge=5, le=180)
@@ -132,7 +123,6 @@ class DataDeleteRequest(_StrictRequest):
 
 class SettingsUpdateRequest(_StrictRequest):
     learner: dict[str, Any] | None = None
-    providers: dict[str, Any] | None = None
     learning: dict[str, Any] | None = None
     runner: dict[str, Any] | None = None
     privacy: dict[str, Any] | None = None

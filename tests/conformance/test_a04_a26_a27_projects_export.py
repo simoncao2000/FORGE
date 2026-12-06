@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from forge_core.config import ForgeConfig, ProviderEndpointConfig, ProvidersConfig
+from forge_core.config import ForgeConfig
 from forge_core.domain.models import (
     AssistanceMode,
     Attempt,
@@ -44,8 +44,6 @@ from forge_core.projects import (
 from forge_core.retrieval.source_index import SourceIndex
 from forge_core.storage.db import Database
 from forge_core.storage.repositories import ForgeRepository
-from forge_core.tutoring.provider import FakeModelProvider, ProviderGateway
-from forge_core.tutoring.roles import CurriculumPlanner
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -312,36 +310,6 @@ def test_a26_handoff_and_diff_import_workflow(tmp_path: Path) -> None:
         assert ps.source_spans
         for span in ps.source_spans:
             assert "path" in span and span["line_start"] >= 1 and span["line_end"] >= span["line_start"]
-
-    # Also verify CurriculumPlanner integration path when active provider is configured.
-    fake_planner_provider = FakeModelProvider(
-        responses=[
-            {
-                "items": [
-                    {
-                        "skill_id": "cache.invalidation",
-                        "relevance": 0.92,
-                        "hypothesis": "Eviction key may omit view mode.",
-                        "source_spans": [{"ref": "src/cache.py", "line_start": 1, "line_end": 3}],
-                    }
-                ]
-            }
-        ]
-    )
-    gw = ProviderGateway(
-        ForgeConfig(
-            providers=ProvidersConfig(
-                active="fake",
-                configs={"fake": ProviderEndpointConfig(kind="fake", model="fake-v1")},
-            )
-        ),
-        {"fake": fake_planner_provider},
-    )
-    planned = propose_project_skills(bundle, curriculum, ticket, planner=CurriculumPlanner(gw))
-    assert len(planned) == 1
-    assert planned[0].approval_status == "proposed"
-    assert planned[0].hypothesis.startswith("Hypothesis (unconfirmed):")
-    assert planned[0].source_spans[0]["path"] == "src/cache.py"
 
     # Learner approves relevant skills and rejects others.
     approved = [

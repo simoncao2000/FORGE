@@ -2,6 +2,16 @@
 
 All notable changes to FORGE are documented in this file.
 
+## [Unreleased]
+
+### Removed
+- **In-app LLM integration:** deleted `services/core/forge_core/tutoring/`, `POST /api/v1/tutor/ask`, `ModelCall`, `ProviderError`, `BudgetExceededError`, `live_provider` pytest marker, and all in-app tutor/credential UI and configuration. FORGE makes zero outbound LLM calls; teaching, qualitative proposals, and transfer exercises come exclusively from external agents over `forge mcp` / `forge tool` ([ADR-003](docs/decisions/003-agent-first-mcp.md)).
+- **`model_calls` table:** dropped via migration `003_drop_model_calls.sql` while keeping all learner, session, attempt, grade, and event ledger data intact.
+
+### Changed
+- Legacy config files containing a deprecated `providers:` section still load with a `UserWarning` (while continuing to reject embedded secret keys).
+- Conformance gates `A01`, `A02`, `A03`, and `A22` now verify local zero-LLM operation, external agent tool loops, malformed proposal rejection, and verification-source integrity (`tests/conformance/test_a01_a02_a03_a05_a22_agent_boundary.py`).
+
 ## [1.1.0] - 2026-12-05
 
 Agent-first release: the learner's coding agent teaches; FORGE validates and decides ([ADR-003](docs/decisions/003-agent-first-mcp.md)).

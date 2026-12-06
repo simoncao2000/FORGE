@@ -10,7 +10,7 @@ FORGE targets a single engineer running locally on a 16 GB laptop without GPU re
 
 ## Decision
 
-1. **Deploy as a Modular Monolith (`services/core/forge_core/`)**: Organize domain models, learning intelligence, retrieval, tutoring, project indexing, runner control, and storage as internal Python modules behind explicit interfaces (`SPEC.md` §4.1), avoiding external services such as Redis, Kafka, Postgres daemons, or standalone vector databases.
+1. **Deploy as a Modular Monolith (`services/core/forge_core/`)**: Organize domain models, learning intelligence, retrieval, agent tool surface (`mcp`), project indexing, runner control, export, and storage as internal Python modules behind explicit interfaces (`SPEC.md` §4.1), avoiding external services such as Redis, Kafka, Postgres daemons, or standalone vector databases.
 2. **Use SQLite in WAL Mode (`storage/db.py`)**: Enable `PRAGMA foreign_keys = ON`, `journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`, `secure_delete = ON`, and built-in FTS5 (`source_chunks_fts`) for local lexical retrieval.
 3. **Adopt an Append-Only Event Ledger (`learning_events`) + Transactional Replay (`EvidenceStore`)**:
    - Record every state-changing domain fact via `EvidenceStore.append()` with a unique `idempotency_key` and SQLite `AUTOINCREMENT` `sequence`.

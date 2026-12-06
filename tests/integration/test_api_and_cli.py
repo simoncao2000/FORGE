@@ -116,7 +116,7 @@ def test_api_security_and_end_to_end_http_workflow(tmp_path: Path) -> None:
 
     mission = client.get("/api/v1/mission?minutes=30")
     assert mission.status_code == 200
-    assert mission.json()["offline"] is True
+    assert "provider_status" not in mission.json()
     assert mission.json()["available_minutes"] == 30
     assert "project_completion" in mission.json()
     assert "learning_progress" in mission.json()
@@ -223,22 +223,13 @@ def test_api_security_and_end_to_end_http_workflow(tmp_path: Path) -> None:
     )
     assert draft.status_code == 200
 
-    # Independent tutor ask blocked with 403
-    blocked_tutor = client.post(
+    # FORGE has no in-app tutor; teaching comes from external agents.
+    no_tutor = client.post(
         "/api/v1/tutor/ask",
         json={"attempt_id": attempt_id, "question": "What is the answer?"},
         headers=headers,
     )
-    assert blocked_tutor.status_code == 403
-
-    # Free-form tutor works offline in tutor mode
-    tutor_ok = client.post(
-        "/api/v1/tutor/ask",
-        json={"skill_id": "fundamentals.http.basics", "question": "Explain 503", "mode": "tutor"},
-        headers=headers,
-    )
-    assert tutor_ok.status_code == 200
-    assert tutor_ok.json()["offline"] is True
+    assert no_tutor.status_code in (404, 405)
 
     sub = client.post(
         f"/api/v1/attempts/{attempt_id}/submit",
@@ -378,10 +369,13 @@ def test_api_security_and_end_to_end_http_workflow(tmp_path: Path) -> None:
 
     secret_put = client.put(
         "/api/v1/settings",
-        json={"providers": {"api_key": "sk-must-not-store"}},
+        json={"learner": {"api_key": "sk-must-not-store"}},
         headers=headers,
     )
     assert secret_put.status_code == 400
+
+    legacy_put = client.put("/api/v1/settings", json={"providers": {"active": "openai"}}, headers=headers)
+    assert legacy_put.status_code == 422
 
     backup_resp = client.post(
         "/api/v1/data/backup",

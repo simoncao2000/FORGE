@@ -14,7 +14,6 @@ import type {
 
 interface ProjectLabProps {
   locale: ExplanationLocale;
-  offlineMode: boolean;
   projects: ProjectRecord[];
   activeProjectId: string;
   activeSession: SessionRecord | null;
@@ -27,7 +26,6 @@ interface ProjectLabProps {
 
 export function ProjectLab({
   locale,
-  offlineMode,
   projects,
   activeProjectId,
   activeSession,
@@ -364,7 +362,6 @@ export function ProjectLab({
         exercise={selectedExercise}
         session={activeSession}
         locale={locale}
-        offlineMode={offlineMode}
         projectId={activeProjectId || undefined}
         onSessionChange={onSessionChange}
         onCompleted={onProgressUpdated}

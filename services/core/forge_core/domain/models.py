@@ -382,18 +382,3 @@ class Source(BaseModel):
     retrieved_at: str
     content: str = ""
 
-
-class ModelCall(BaseModel):
-    call_id: str
-    learner_id: str | None = None
-    role: str
-    provider: str
-    model: str
-    duration_ms: int
-    status: str  # ok | error | timeout | cancelled | rate_limited
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    estimated_cost_usd: float | None = None
-    request_id: str | None = None
-    error_code: str | None = None
-    created_at: str

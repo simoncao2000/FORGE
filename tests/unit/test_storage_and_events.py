@@ -23,7 +23,6 @@ from forge_core.domain import (
     LearningEvent,
     MasteryLabel,
     MasteryView,
-    ModelCall,
     ObjectiveKind,
     Project,
     ProjectSkill,
@@ -170,7 +169,7 @@ def test_database_pragmas_and_idempotent_migrations(db: Database) -> None:
         assert {"source_chunks_insert", "source_chunks_update", "source_chunks_delete"} <= triggers
 
 
-def test_all_15_entity_roundtrips(repo: ForgeRepository, store: EvidenceStore) -> None:
+def test_all_entity_roundtrips(repo: ForgeRepository, store: EvidenceStore) -> None:
     _seed_core(repo)
 
     project_skill = ProjectSkill(
@@ -290,20 +289,6 @@ def test_all_15_entity_roundtrips(repo: ForgeRepository, store: EvidenceStore) -
         retrieved_at=NOW,
         content="export function currentUserId() {}",
     )
-    model_call = ModelCall(
-        call_id="call-1",
-        learner_id="learner-1",
-        role="tutor",
-        provider="fake",
-        model="fake-v1",
-        duration_ms=42,
-        status="ok",
-        input_tokens=100,
-        output_tokens=50,
-        estimated_cost_usd=None,
-        request_id="req-1",
-        created_at=NOW,
-    )
     event, created = store.append(
         DomainEvent(
             event_type=EventType.GRADE_ACCEPTED,
@@ -323,9 +308,8 @@ def test_all_15_entity_roundtrips(repo: ForgeRepository, store: EvidenceStore) -
     repo.upsert(review)
     repo.upsert(decision)
     repo.upsert(source, project_id="proj-1", learner_id="learner-1")
-    repo.upsert(model_call, project_id="proj-1", skill_id="backend.rls.owner-read")
 
-    # Verify get and list roundtrips across all 17 tables (15 SPEC entities).
+    # Verify get and list roundtrips across all 16 tables (14 SPEC entities).
     assert repo.get(Learner, "learner-1") is not None
     assert repo.get(Skill, "backend.rls.owner-read") is not None
     assert repo.get(SkillVersion, "backend.rls.owner-read@1") is not None
@@ -343,7 +327,6 @@ def test_all_15_entity_roundtrips(repo: ForgeRepository, store: EvidenceStore) -
     assert repo.get(Review, review.review_id) == review
     assert repo.get(Decision, "dec-1") == decision
     assert repo.get(Source, "src-1") == source
-    assert repo.get(ModelCall, "call-1") == model_call
 
     assert len(repo.list(Learner)) == 1
     assert len(repo.list(LearningEvent)) == 1
@@ -804,20 +787,6 @@ def test_delete_scope_project_skill_and_full_learner_with_replay(
         ]
     )
     repo.upsert(
-        ModelCall(
-            call_id="mc-proj",
-            learner_id="learner-1",
-            role="planner",
-            provider="fake",
-            model="fake-v1",
-            duration_ms=10,
-            status="ok",
-            created_at=NOW,
-        ),
-        project_id="proj-1",
-        skill_id="backend.rls.owner-read",
-    )
-    repo.upsert(
         Attempt(
             attempt_id="att-proj",
             session_id="sess-1",
@@ -945,7 +914,6 @@ def test_delete_scope_project_skill_and_full_learner_with_replay(
     assert proj_counts["decisions"] == 1
     assert proj_counts["source_chunks"] == 1
     assert proj_counts["sources"] == 1
-    assert proj_counts["model_calls"] == 1
     assert proj_counts["attempts"] == 1
     assert proj_counts["runs"] == 1
     assert proj_counts["grades"] == 1

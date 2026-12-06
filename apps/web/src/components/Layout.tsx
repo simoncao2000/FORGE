@@ -53,6 +53,7 @@ export function ErrorNotice({ message, onRetry }: { message: string; onRetry?: (
     <div className="notice-stack">
       <Banner
         status="error"
+        role="alert"
         title="Could not load this view"
         description={message}
         endContent={onRetry ? <Button label="Retry" variant="ghost" onClick={onRetry} /> : undefined}

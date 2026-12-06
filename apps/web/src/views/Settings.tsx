@@ -42,10 +42,18 @@ export function Settings({ themePreference, onThemeChange }: Props) {
 
   const save = () =>
     run("Settings saved.", async () => {
-      await forgeApi.updateSettings({
-        timezone: timezone ?? settings.timezone,
-        daily_minutes: Number(minutes ?? settings.daily_minutes),
-      });
+      const tz = (timezone ?? settings.timezone).trim();
+      const mins = Number(minutes ?? settings.daily_minutes);
+      if (!tz) throw new Error("Timezone is required.");
+      try {
+        new Intl.DateTimeFormat(undefined, { timeZone: tz });
+      } catch {
+        throw new Error(`"${tz}" is not a valid IANA timezone.`);
+      }
+      if (!Number.isInteger(mins) || mins < 5 || mins > 480) {
+        throw new Error("Daily minutes must be a whole number from 5 to 480.");
+      }
+      await forgeApi.updateSettings({ timezone: tz, daily_minutes: mins });
       reload();
     });
 
@@ -54,7 +62,7 @@ export function Settings({ themePreference, onThemeChange }: Props) {
       <PageHeader title="Settings" lead={`FORGE ${health.version}. Data stays on this machine.`} />
       {notice ? (
         <div className="notice-stack">
-          <Banner status={notice.status} title={notice.text} isDismissable onDismiss={() => setNotice(null)} />
+          <Banner status={notice.status} role={notice.status === "error" ? "alert" : "status"} title={notice.text} isDismissable onDismiss={() => setNotice(null)} />
         </div>
       ) : null}
 
@@ -73,12 +81,12 @@ export function Settings({ themePreference, onThemeChange }: Props) {
         <form className="form-grid" onSubmit={(e) => { e.preventDefault(); void save(); }}>
           <div className="field-row">
             <label htmlFor="tz">Timezone</label>
-            <input id="tz" className="ledger-input" value={timezone ?? settings.timezone} onChange={(e) => setTimezone(e.target.value)} />
+            <input id="tz" className="ledger-input" required value={timezone ?? settings.timezone} onChange={(e) => setTimezone(e.target.value)} />
             <span className="field-hint">IANA name, for example Asia/Ho_Chi_Minh. Review dates follow it.</span>
           </div>
           <div className="field-row">
             <label htmlFor="mins">Daily minutes</label>
-            <input id="mins" className="ledger-input" type="number" min={5} max={480} value={minutes ?? String(settings.daily_minutes)} onChange={(e) => setMinutes(e.target.value)} />
+            <input id="mins" className="ledger-input" required type="number" min={5} max={480} value={minutes ?? String(settings.daily_minutes)} onChange={(e) => setMinutes(e.target.value)} />
           </div>
           <div><Button label="Save settings" variant="primary" type="submit" /></div>
         </form>
@@ -86,8 +94,8 @@ export function Settings({ themePreference, onThemeChange }: Props) {
 
       <Section title="System checks" meta={health.isolation_ready ? "runner isolated" : "runner not isolated"}>
         <ul className="ledger-list">
-          {doctor.checks.map((c) => (
-            <li className="ledger-row" key={c.name}>
+          {doctor.checks.map((c, i) => (
+            <li className="ledger-row" key={`${c.name}-${i}`}>
               <div className="ledger-row__body">
                 <div>{c.name}</div>
                 <div className="ledger-row__sub">{c.detail}{c.remediation ? ` ${c.remediation}` : ""}</div>

@@ -354,7 +354,8 @@ export interface AttemptRecord {
   self_attestation: SelfAttestation;
   docs_policy: string;
   assessment_kind: string;
-  started_at?: string;
+  created_at: string;
+  updated_at?: string;
   submitted_at?: string | null;
 }
 
@@ -372,7 +373,7 @@ export interface RunRecord {
   stdout_excerpt: string;
   stderr_excerpt: string;
   elapsed_ms: number;
-  started_at?: string;
+  created_at: string;
 }
 
 export interface RubricItemResult {
@@ -397,7 +398,8 @@ export interface GradeRecord {
   model_opinion?: string | null;
   observed_facts: string[];
   evidence_source?: VerificationKind;
-  graded_at?: string;
+  supersedes_grade_id?: string | null;
+  created_at: string;
 }
 
 export interface MetricRate {

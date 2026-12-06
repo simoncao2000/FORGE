@@ -4,6 +4,7 @@ import { EvidenceTag } from "../components/Evidence";
 import { EmptyLedger, ErrorNotice, Loading, PageHeader, PromptLine, Section } from "../components/Layout";
 import { errorMessage, useAsync } from "../hooks/useAsync";
 import type { PortfolioExportResponse } from "../types";
+import { attemptTime, evidenceKind, latestGrades, latestRuns } from "../utils/evidence";
 import { formatHonestRate, formatRelativeTime } from "../utils/format";
 import { Button } from "../ui";
 
@@ -28,8 +29,8 @@ export function Evidence() {
     );
   }
 
-  const gradeFor = new Map(data.grades.map((g) => [g.attempt_id, g]));
-  const runFor = new Map(data.runs.map((r) => [r.attempt_id, r]));
+  const gradeFor = latestGrades(data.grades);
+  const runFor = latestRuns(data.runs);
   const ev = data.evaluation;
 
   const runExport = async () => {
@@ -62,7 +63,7 @@ export function Evidence() {
               {data.attempts.map((a) => {
                 const grade = gradeFor.get(a.attempt_id);
                 const run = runFor.get(a.attempt_id);
-                const kind = run?.verification_kind ?? grade?.evidence_source ?? (a.self_attestation !== "unknown" ? "learner_self_attestation" : null);
+                const kind = evidenceKind(grade, run);
                 return (
                   <tr key={a.attempt_id}>
                     <td className="mono">{a.skill_id}</td>
@@ -72,7 +73,7 @@ export function Evidence() {
                       {run ? <span className="muted mono"> {run.passed_tests}/{run.total_tests} tests</span> : null}
                     </td>
                     <td><EvidenceTag kind={kind} /></td>
-                    <td className="muted">{formatRelativeTime(a.submitted_at ?? a.started_at)}</td>
+                    <td className="muted">{formatRelativeTime(attemptTime(a))}</td>
                   </tr>
                 );
               })}

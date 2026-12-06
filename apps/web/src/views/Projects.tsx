@@ -30,14 +30,14 @@ function SessionList({ sessions }: { sessions: SessionSummary[] }) {
 }
 
 function ProjectDetail({ projectId, navigate }: { projectId: string; navigate: Props["navigate"] }) {
-  const { data, error } = useAsync(
+  const { data, error, reload } = useAsync(
     async () => ({
       detail: await forgeApi.getProject(projectId),
       sessions: await forgeApi.getSessions({ projectId, limit: 20 }),
     }),
     `project-${projectId}`,
   );
-  if (error) return <ErrorNotice message={error} />;
+  if (error) return <ErrorNotice message={error} onRetry={reload} />;
   if (!data) return <Loading />;
   const { detail, sessions } = data;
   const approved = detail.project_skills.filter((p) => p.approval_status === "approved");

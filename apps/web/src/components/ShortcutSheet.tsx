@@ -1,5 +1,5 @@
 import { SHORTCUTS } from "../hooks/useShortcuts";
-import { Dialog, Kbd } from "../ui";
+import { Button, Dialog, Kbd } from "../ui";
 
 export function ShortcutSheet({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   return (
@@ -16,6 +16,9 @@ export function ShortcutSheet({ isOpen, onClose }: { isOpen: boolean; onClose: (
             </span>
           </div>
         ))}
+      </div>
+      <div className="inline-actions">
+        <Button label="Close" variant="secondary" onClick={onClose} />
       </div>
     </Dialog>
   );

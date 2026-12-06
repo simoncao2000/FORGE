@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { forgeApi } from "../api/client";
-import { BktChart } from "../components/BktChart";
 import { EvidenceTag } from "../components/Evidence";
 import { EmptyLedger, ErrorNotice, Loading, PageHeader, PromptLine } from "../components/Layout";
 import { MasteryIndicator } from "../components/Mastery";
@@ -31,8 +30,8 @@ function useIsWide(): boolean {
 }
 
 function SkillDetail({ skillId, titleOf, onOpen }: { skillId: string; titleOf: Map<string, string>; onOpen: (id: string) => void }) {
-  const { data, error, loading } = useAsync(() => forgeApi.getSkillDetail(skillId), `skill-${skillId}`);
-  if (error) return <ErrorNotice message={error} />;
+  const { data, error, loading, reload } = useAsync(() => forgeApi.getSkillDetail(skillId), `skill-${skillId}`);
+  if (error) return <ErrorNotice message={error} onRetry={reload} />;
   if (!data || loading) return <Loading />;
   const { skill } = data;
   return (
@@ -66,7 +65,6 @@ function SkillDetail({ skillId, titleOf, onOpen }: { skillId: string; titleOf: M
       {data.history.length > 0 ? (
         <div className="detail-block">
           <h3 className="detail-block__heading">Mastery history</h3>
-          <BktChart history={data.history} />
           <ul className="ledger-list">
             {[...data.history].reverse().map((h, i) => (
               <li className="ledger-row" key={h.event_id ?? i}>

@@ -5,6 +5,7 @@ import { EmptyLedger, ErrorNotice, Loading, PageHeader } from "../components/Lay
 import { EventGlyph } from "../components/NavIcons";
 import { errorMessage } from "../hooks/useAsync";
 import type { ActivityItem } from "../types";
+import { appendUnique, prependUnique } from "../utils/activity";
 import { humanizeSummary, formatClockTime, formatDayHeading, localDayKey } from "../utils/format";
 import { EMPTY_PROMPT } from "./Overview";
 
@@ -28,7 +29,9 @@ export function Activity() {
   const [nextBefore, setNextBefore] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const [moreError, setMoreError] = useState<string | null>(null);
   const newestSeq = useRef(0);
+  const loadingMore = useRef(false);
 
   const loadFirst = useCallback(async () => {
     try {
@@ -38,6 +41,7 @@ export function Activity() {
       setNextBefore(res.next_before);
       newestSeq.current = Math.max(0, ...res.items.map((i) => i.sequence));
       setError(null);
+      setMoreError(null);
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -50,33 +54,35 @@ export function Activity() {
   // Poll for new rows only while the tab is visible.
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (document.visibilityState !== "visible" || newestSeq.current === 0) return;
+      if (document.visibilityState !== "visible") return;
       forgeApi
         .getActivity({ since: newestSeq.current, limit: PAGE })
         .then((res) => {
+          // More rows than one page arrived: the gap is unknown, so start over.
+          if (res.has_more) return void loadFirst();
           if (res.items.length === 0) return;
           newestSeq.current = Math.max(newestSeq.current, ...res.items.map((i) => i.sequence));
           setFresh(new Set(res.items.map((i) => i.event_id)));
-          setItems((prev) => {
-            const known = new Set((prev ?? []).map((i) => i.event_id));
-            const added = res.items.filter((i) => !known.has(i.event_id));
-            return [...added.sort((a, b) => b.sequence - a.sequence), ...(prev ?? [])];
-          });
+          setItems((prev) => prependUnique(prev ?? [], res.items));
         })
         .catch(() => undefined);
     }, POLL_MS);
     return () => window.clearInterval(id);
-  }, []);
+  }, [loadFirst]);
 
   const loadMore = async () => {
-    if (nextBefore === null) return;
+    if (nextBefore === null || loadingMore.current) return;
+    loadingMore.current = true;
     try {
       const res = await forgeApi.getActivity({ limit: PAGE, before: nextBefore });
-      setItems((prev) => [...(prev ?? []), ...res.items]);
+      setItems((prev) => appendUnique(prev ?? [], res.items));
       setHasMore(res.has_more);
       setNextBefore(res.next_before);
+      setMoreError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setMoreError(errorMessage(e));
+    } finally {
+      loadingMore.current = false;
     }
   };
 
@@ -129,6 +135,7 @@ export function Activity() {
           <button className="row-link" onClick={() => void loadMore()}>Load older activity</button>
         </p>
       ) : null}
+      {moreError ? <ErrorNotice message={moreError} onRetry={() => void loadMore()} /> : null}
     </>
   );
 }

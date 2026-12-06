@@ -18,6 +18,15 @@ const VALID_SECTIONS: ReadonlySet<string> = new Set<SectionId>([
   "settings",
 ]);
 
+function safeDecode(segment: string | undefined): string | null {
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 export function parseHash(rawHash: string): HashRoute {
   const cleaned = rawHash.replace(/^#\/?/, "");
   const [pathPart, queryPart = ""] = cleaned.split("?", 2);
@@ -26,8 +35,7 @@ export function parseHash(rawHash: string): HashRoute {
   const section: SectionId = VALID_SECTIONS.has(first)
     ? (first as SectionId)
     : "overview";
-  const itemId = segments[1] ? decodeURIComponent(segments[1]) : null;
-  return { section, itemId, params: new URLSearchParams(queryPart) };
+  return { section, itemId: safeDecode(segments[1]), params: new URLSearchParams(queryPart) };
 }
 
 export function buildHash(

@@ -13,12 +13,14 @@ import {
   SkillMapIcon,
   SunIcon,
 } from "./components/NavIcons";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ShortcutSheet } from "./components/ShortcutSheet";
 import { buildHash, useHashRoute } from "./hooks/useHashRoute";
+import { errorMessage } from "./hooks/useAsync";
 import { useShortcuts } from "./hooks/useShortcuts";
 import { useThemeMode } from "./hooks/useThemeMode";
 import type { AgentStatusResponse, SectionId } from "./types";
-import { Button, StatusDot, Theme, neutralTheme } from "./ui";
+import { Banner, Button, StatusDot, Theme, neutralTheme } from "./ui";
 import { formatRelativeTime } from "./utils/format";
 import { Activity } from "./views/Activity";
 import { Evidence } from "./views/Evidence";
@@ -75,18 +77,19 @@ function AgentLine({ status }: { status: AgentStatusResponse | null }) {
   );
 }
 
-export default function App() {
+function AppShell() {
   const { route, navigate } = useHashRoute();
   const theme = useThemeMode();
   const agent = useAgentStatus();
   const [menuOpen, setMenuOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [ready, setReady] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
 
   useEffect(() => {
     forgeApi
       .bootstrap()
-      .catch(() => undefined)
+      .catch((e: unknown) => setBootError(errorMessage(e)))
       .finally(() => setReady(true));
   }, []);
 
@@ -98,7 +101,7 @@ export default function App() {
       return;
     }
     document.getElementById("page-title")?.focus({ preventScroll: true });
-  }, [route.section, route.itemId]);
+  }, [route.section]);
 
   const go = useCallback((s: SectionId) => navigate(s), [navigate]);
   const toggleHelp = useCallback(() => setHelpOpen((o) => !o), []);
@@ -177,6 +180,16 @@ export default function App() {
           ) : null}
 
           <main id="main" className={`ledger-content${wide ? " ledger-content--wide" : ""}`}>
+            {bootError ? (
+              <div className="notice-stack">
+                <Banner
+                  status="error"
+                  role="alert"
+                  title="Could not start a FORGE session"
+                  description={`${bootError} Changes will be retried when you act.`}
+                />
+              </div>
+            ) : null}
             {!ready ? null : (
               <>
                 {route.section === "overview" && <Overview navigate={navigate} />}
@@ -194,5 +207,13 @@ export default function App() {
       </div>
       <ShortcutSheet isOpen={helpOpen} onClose={() => setHelpOpen(false)} />
     </Theme>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppShell />
+    </ErrorBoundary>
   );
 }

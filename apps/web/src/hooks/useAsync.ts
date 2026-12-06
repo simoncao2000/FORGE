@@ -14,6 +14,7 @@ export function errorMessage(error: unknown): string {
 /** Runs `load` on mount and whenever `key` changes; stale responses are dropped. */
 export function useAsync<T>(load: () => Promise<T>, key: string): AsyncState<T> {
   const [data, setData] = useState<T | null>(null);
+  const [dataKey, setDataKey] = useState(key);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
@@ -23,11 +24,13 @@ export function useAsync<T>(load: () => Promise<T>, key: string): AsyncState<T> 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setError(null);
     loadRef
       .current()
       .then((value) => {
         if (cancelled) return;
         setData(value);
+        setDataKey(key);
         setError(null);
       })
       .catch((e: unknown) => {
@@ -42,5 +45,7 @@ export function useAsync<T>(load: () => Promise<T>, key: string): AsyncState<T> 
   }, [key, tick]);
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
-  return { data, error, loading, reload };
+  // Data from a previous key must never show under the new key.
+  const stale = dataKey !== key;
+  return { data: stale ? null : data, error, loading: loading || stale, reload };
 }

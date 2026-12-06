@@ -82,6 +82,7 @@ function normalizeSkillSummary(rawItem: unknown, defaultDisclaimer = ""): SkillS
 export class ForgeApiClient {
   private csrfToken = "";
   private sessionToken = "";
+  private bootstrapping: Promise<BootstrapResponse> | null = null;
 
   setAuthTokens(csrf: string, session: string): void {
     this.csrfToken = csrf;
@@ -92,7 +93,7 @@ export class ForgeApiClient {
     return Boolean(this.csrfToken && this.sessionToken);
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async request<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
     const method = (init.method || "GET").toUpperCase();
     const isMutating = method !== "GET" && method !== "HEAD" && method !== "OPTIONS";
     const headers = new Headers(init.headers);
@@ -101,6 +102,7 @@ export class ForgeApiClient {
       headers.set("Content-Type", "application/json");
     }
     if (isMutating) {
+      if (!this.hasSession()) await this.bootstrap();
       if (this.csrfToken) headers.set("X-Forge-CSRF", this.csrfToken);
       if (this.sessionToken) headers.set("X-Forge-Session", this.sessionToken);
     }
@@ -117,9 +119,18 @@ export class ForgeApiClient {
     }
 
     if (!response.ok) {
+      // Backend envelope is {error: {code, message}}; `detail` covers framework errors.
+      const envelope = asRecord(parsed?.error);
       const detailObj = asRecord(parsed?.detail);
-      const errObj = Object.keys(detailObj).length > 0 ? detailObj : (parsed ?? {});
+      const errObj = Object.keys(envelope).length > 0
+        ? envelope
+        : Object.keys(detailObj).length > 0 ? detailObj : (parsed ?? {});
       const code = typeof errObj.code === "string" ? errObj.code : `HTTP_${response.status}`;
+      if (isMutating && response.status === 403 && code === "FORGE_SECURITY_ERROR" && !retried) {
+        this.setAuthTokens("", "");
+        await this.bootstrap();
+        return this.request<T>(path, init, true);
+      }
       const message =
         typeof errObj.message === "string"
           ? errObj.message
@@ -143,9 +154,15 @@ export class ForgeApiClient {
   }
 
   async bootstrap(): Promise<BootstrapResponse> {
-    const data = await this.request<BootstrapResponse>("/api/v1/session/bootstrap");
-    this.setAuthTokens(data.csrf_token || "", data.session_token || "");
-    return data;
+    this.bootstrapping ??= this.request<BootstrapResponse>("/api/v1/session/bootstrap")
+      .then((data) => {
+        this.setAuthTokens(data.csrf_token || "", data.session_token || "");
+        return data;
+      })
+      .finally(() => {
+        this.bootstrapping = null;
+      });
+    return this.bootstrapping;
   }
 
   async getAgentStatus(): Promise<AgentStatusResponse> {

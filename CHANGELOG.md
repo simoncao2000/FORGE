@@ -30,6 +30,7 @@ All notable changes to FORGE are documented in this file.
 
 ### Changed
 - Legacy config files containing a deprecated `providers:` section still load with a `UserWarning` (while continuing to reject embedded secret keys).
+- **Breaking (API):** `PUT /api/v1/settings` with a `providers` field now returns 422, and `POST /api/v1/tutor/ask` returns 404.
 - Conformance gates `A01`, `A02`, `A03`, and `A22` now verify local zero-LLM operation, external agent tool loops, malformed proposal rejection, and verification-source integrity (`tests/conformance/test_a01_a02_a03_a05_a22_agent_boundary.py`).
 
 ## [1.1.0] - 2026-12-05

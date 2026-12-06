@@ -17,6 +17,6 @@ Learners already work inside coding agents (Claude Code, Codex, Antigravity, Ope
 ## Consequences
 - FORGE requires zero LLM configuration or credentials; qualitative grades wait as `pending` until an external agent proposes a provisional judgment.
 - The web UI is a companion dashboard showing evidence-source badges, last agent and handoff notes, with no in-app tutor UI.
-- Legacy config files containing a deprecated `providers:` section still load with a deprecation warning (while still rejecting embedded secrets), and existing SQLite databases drop `model_calls` cleanly on migration `003_drop_model_calls.sql`.
+- Legacy config files containing a deprecated `providers:` section still load with a deprecation warning (while still rejecting embedded secrets), and existing SQLite databases drop `model_calls` cleanly on migration `003_drop_model_calls.sql`. The first settings save rewrites `config.yaml` without the legacy `providers:` block.
 - Agent behavior outside FORGE's tools is unenforceable; FORGE records consequences and labels evidence honestly instead.
 - New runtime dependency: `mcp` (2.x).

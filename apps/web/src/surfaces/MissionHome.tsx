@@ -52,9 +52,9 @@ export function MissionHome({
   }, [budgetMinutes, activeProjectId, overrideBlocked, refreshNonce]);
 
   const activeProject = projects.find((p) => p.project_id === activeProjectId) ?? null;
-  const projTotal = Math.max(mission?.project_progress.total_mapped ?? 0, 1);
+  const projTotal = mission?.project_progress.total_mapped ?? 0;
   const projApproved = mission?.project_progress.approved_skills ?? 0;
-  const learnTotal = Math.max(mission?.learning_progress.total_skills ?? 0, 1);
+  const learnTotal = mission?.learning_progress.total_skills ?? 0;
   const learnDemo = mission?.learning_progress.demonstrated_skills ?? 0;
 
   return (
@@ -134,22 +134,24 @@ export function MissionHome({
             <div className="meter-card__top">
               <strong>{copy.mission.projectCompletion}</strong>
               <span className="mono">
-                {mission?.project_progress.approved_skills ?? 0} / {mission?.project_progress.total_mapped ?? 0} mapped skills
+                {projTotal > 0 ? `${projApproved} / ${projTotal} mapped skills` : "No mapped skills yet"}
               </span>
             </div>
-            <div
-              className="progress-track"
-              role="progressbar"
-              aria-label={copy.mission.projectCompletion}
-              aria-valuemin={0}
-              aria-valuemax={projTotal}
-              aria-valuenow={projApproved}
-            >
+            {projTotal > 0 && (
               <div
-                className="progress-fill progress-fill--project"
-                style={{ width: `${Math.min(100, Math.round((projApproved / projTotal) * 100))}%` }}
-              />
-            </div>
+                className="progress-track"
+                role="progressbar"
+                aria-label={copy.mission.projectCompletion}
+                aria-valuemin={0}
+                aria-valuemax={projTotal}
+                aria-valuenow={projApproved}
+              >
+                <div
+                  className="progress-fill progress-fill--project"
+                  style={{ width: `${Math.min(100, Math.round((projApproved / projTotal) * 100))}%` }}
+                />
+              </div>
+            )}
             <span className="muted-text">
               Completed project tasks: {mission?.project_progress.completed_tasks ?? 0}
             </span>
@@ -159,22 +161,24 @@ export function MissionHome({
             <div className="meter-card__top">
               <strong>{copy.mission.learningMastery}</strong>
               <span className="mono">
-                {mission?.learning_progress.demonstrated_skills ?? 0} / {mission?.learning_progress.total_skills ?? 0} demonstrated
+                {learnTotal > 0 ? `${learnDemo} / ${learnTotal} demonstrated` : "No skills yet"}
               </span>
             </div>
-            <div
-              className="progress-track"
-              role="progressbar"
-              aria-label={copy.mission.learningMastery}
-              aria-valuemin={0}
-              aria-valuemax={learnTotal}
-              aria-valuenow={learnDemo}
-            >
+            {learnTotal > 0 && (
               <div
-                className="progress-fill progress-fill--mastery"
-                style={{ width: `${Math.min(100, Math.round((learnDemo / learnTotal) * 100))}%` }}
-              />
-            </div>
+                className="progress-track"
+                role="progressbar"
+                aria-label={copy.mission.learningMastery}
+                aria-valuemin={0}
+                aria-valuemax={learnTotal}
+                aria-valuenow={learnDemo}
+              >
+                <div
+                  className="progress-fill progress-fill--mastery"
+                  style={{ width: `${Math.min(100, Math.round((learnDemo / learnTotal) * 100))}%` }}
+                />
+              </div>
+            )}
             <span className="muted-text">
               Practiced skills: {mission?.learning_progress.practiced_skills ?? 0}
             </span>
@@ -190,7 +194,9 @@ export function MissionHome({
             <p className="muted-text">Computing deterministic plan...</p>
           ) : !mission || mission.tasks.length === 0 ? (
             <div className="empty-state">
-              No tasks fit inside {budgetMinutes} minutes without overriding prerequisites. Try 60–90 minutes or enable prerequisite override.
+              {learnTotal === 0
+                ? "No skills or exercises yet. Ask your coding agent to author skills for your learning goal."
+                : `No tasks fit inside ${budgetMinutes} minutes without overriding prerequisites. Try 60–90 minutes or enable prerequisite override.`}
             </div>
           ) : (
             <ul className="card-list">

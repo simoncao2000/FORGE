@@ -183,6 +183,16 @@ def import_diff(request: Request, project_id: str, body: ImportDiffRequest) -> d
     )
 
 
+@router.get("/sessions")
+def list_sessions(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    before: str | None = Query(default=None),
+    project_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    return _svc(request).list_sessions(limit=limit, before=before, project_id=project_id)
+
+
 @router.post("/sessions")
 def start_session(request: Request, body: SessionCreateRequest) -> dict[str, Any]:
     return _svc(request).start_session(
@@ -289,6 +299,29 @@ def start_interview(request: Request, body: InterviewStartRequest) -> dict[str, 
         scenario_id=body.scenario_id,
         topic=body.topic,
     )
+
+
+@router.get("/activity")
+def list_activity(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    before: str | None = Query(default=None),
+    since: int | None = Query(default=None),
+    type: str | None = Query(default=None),
+    skill_id: str | None = Query(default=None),
+) -> dict[str, Any]:
+    return _svc(request).list_activity(
+        limit=limit,
+        before=before,
+        since=since,
+        event_type=type,
+        skill_id=skill_id,
+    )
+
+
+@router.get("/agent/status")
+def get_agent_status(request: Request) -> dict[str, Any]:
+    return _svc(request).get_agent_status()
 
 
 @router.get("/evidence")

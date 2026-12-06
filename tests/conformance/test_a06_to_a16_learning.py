@@ -32,11 +32,12 @@ from forge_core.learning import (
     CurriculumSkill,
     LearnerModel,
     Scheduler,
+    build_curriculum_graph,
     effective_display_label,
-    load_curriculum,
     replay_learning_state,
     request_hint,
     schedule_review,
+    validate_prerequisite_edge,
 )
 
 
@@ -85,54 +86,26 @@ def _exercise(
 
 
 def test_a06_curriculum_rejects_cyclic_and_missing_prerequisites() -> None:
-    """A06: Curriculum with cyclic or missing prerequisite references fails with ValidationError."""
-    missing_pack = {
-        "pack_id": "pack.missing",
-        "version": 1,
-        "title": "Missing",
-        "track": "core",
-        "skills": [
-            {
-                "skill_id": "s.child",
-                "version": 1,
-                "title": "Child",
-                "description": "Child",
-                "objectives": ["conceptual"],
-                "prerequisites": ["s.nonexistent"],
-            }
-        ],
-        "exercises": [],
-    }
+    """A06: Curriculum with cyclic, self-edge, or missing prerequisite references fails with ValidationError."""
     with pytest.raises(ValidationError, match="Missing prerequisite"):
-        load_curriculum([missing_pack])
+        build_curriculum_graph(
+            skills=[_skill("s.child", prereqs=["s.nonexistent"])],
+            skill_versions=[],
+            exercises=[],
+        )
 
-    cyclic_pack = {
-        "pack_id": "pack.cyclic",
-        "version": 1,
-        "title": "Cyclic",
-        "track": "core",
-        "skills": [
-            {
-                "skill_id": "s.a",
-                "version": 1,
-                "title": "A",
-                "description": "A",
-                "objectives": ["conceptual"],
-                "prerequisites": ["s.b"],
-            },
-            {
-                "skill_id": "s.b",
-                "version": 1,
-                "title": "B",
-                "description": "B",
-                "objectives": ["conceptual"],
-                "prerequisites": ["s.a"],
-            },
-        ],
-        "exercises": [],
-    }
     with pytest.raises(ValidationError, match="Prerequisite cycle"):
-        load_curriculum([cyclic_pack])
+        build_curriculum_graph(
+            skills=[_skill("s.a", prereqs=["s.b"]), _skill("s.b", prereqs=["s.a"])],
+            skill_versions=[],
+            exercises=[],
+        )
+
+    with pytest.raises(ValidationError, match="cannot depend on itself"):
+        validate_prerequisite_edge({"s.a"}, [], "s.a", "s.a")
+
+    with pytest.raises(ValidationError, match="Prerequisite cycle"):
+        validate_prerequisite_edge({"s.a", "s.b"}, [("s.b", "s.a")], "s.a", "s.b")
 
 
 def test_a07_independent_attempt_blocks_hint_unless_explicitly_converted() -> None:

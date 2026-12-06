@@ -9,9 +9,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import typing
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_origin
 
 from forge_core.config import resolve_repo_root
 from forge_core.errors import ForgeError
@@ -213,7 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--home", type=Path, default=None, help="Override FORGE_HOME data directory.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("init", help="Initialize local FORGE workspace, DB, config, and curriculum.")
+    subparsers.add_parser("init", help="Initialize an empty local FORGE workspace, DB, and config.")
 
     serve_p = subparsers.add_parser("serve", help="Start local loopback FORGE API & web UI server.")
     serve_p.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1).")
@@ -284,6 +285,24 @@ def build_parser() -> argparse.ArgumentParser:
     ver_p = subparsers.add_parser("verify", help="Run conformance suite and report A01-A32 gates.")
     ver_p.add_argument("--json", action="store_true", help="Emit JSON report.")
 
+    content_p = subparsers.add_parser("content", help="Manage persisted curriculum content and migrations.")
+    content_sub = content_p.add_subparsers(dest="content_cmd", required=True)
+    purge_p = content_sub.add_parser(
+        "purge-preloaded",
+        help="Safely remove untouched preloaded pack content while keeping items with learner history.",
+    )
+    purge_p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview counts of items that would be deleted or kept (default when --yes is not passed).",
+    )
+    purge_p.add_argument(
+        "--yes",
+        action="store_true",
+        help="Create a backup via backup_data and apply the purge.",
+    )
+    purge_p.add_argument("--json", action="store_true", help="Emit JSON output.")
+
     subparsers.add_parser("mcp", help="Serve FORGE agent tools over stdio (Model Context Protocol).")
     tool_p = subparsers.add_parser("tool", help="Call one agent tool directly; JSON output. Omit name to list.")
     tool_p.add_argument("name", nargs="?", default=None, help="Tool name, e.g. forge_get_mission.")
@@ -292,12 +311,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _parse_tool_args(pairs: list[str]) -> dict[str, Any]:
+def _is_string_param(annotation: object) -> bool:
+    if annotation is str:
+        return True
+    origin = get_origin(annotation)
+    if origin is typing.Annotated:
+        args = get_args(annotation)
+        return bool(args) and _is_string_param(args[0])
+    if origin in (typing.Union, getattr(typing, "UnionType", type(int | str))):
+        non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+        return bool(non_none) and all(_is_string_param(arg) for arg in non_none)
+    return False
+
+
+def _parse_tool_args(pairs: list[str], fn: Any | None = None) -> dict[str, Any]:
+    hints: dict[str, Any] = {}
+    if fn is not None:
+        try:
+            hints = typing.get_type_hints(fn, include_extras=False)
+        except Exception:
+            hints = {}
     parsed: dict[str, Any] = {}
     for pair in pairs:
         key, sep, raw = pair.partition("=")
         if not sep or not key:
             raise ValueError(f"Expected key=value, got '{pair}'.")
+        if key in hints and _is_string_param(hints[key]):
+            parsed[key] = raw
+            continue
         try:
             parsed[key] = json.loads(raw)
         except json.JSONDecodeError:
@@ -319,7 +360,7 @@ def _run_tool(args: argparse.Namespace) -> int:
         print(f"Unknown tool '{args.name}'. Run 'forge tool' to list tools.", file=sys.stderr)
         return 2
     try:
-        kwargs = _parse_tool_args(args.args)
+        kwargs = _parse_tool_args(args.args, fn)
         _print_json(bind_tool(fn, ForgeService(forge_home=args.home))(**kwargs))
     except (ValueError, ArgumentError) as exc:
         print(f"Invalid arguments: {exc}", file=sys.stderr)
@@ -483,6 +524,31 @@ def main(argv: list[str] | None = None) -> int:
                 print("Refusing destructive restore without --yes confirmation.", file=sys.stderr)
                 return 2
             _print_json(svc.restore_data(args.in_path))
+            return 0
+
+        if args.command == "content" and args.content_cmd == "purge-preloaded":
+            dry_run = True if args.dry_run or not args.yes else False
+            report = svc.purge_preloaded_content(dry_run=dry_run)
+            if args.json:
+                _print_json(report)
+            else:
+                mode = "DRY RUN" if dry_run else "APPLIED"
+                counts_key = "would_delete" if dry_run else "deleted"
+                del_counts = report[counts_key]
+                kept_counts = report["kept_legacy_pack"]
+                print(f"FORGE purge-preloaded ({mode})")
+                if report.get("backup_path"):
+                    print(f"Backup written: {report['backup_path']}")
+                print(
+                    f"  {'Would delete' if dry_run else 'Deleted'}: "
+                    f"{del_counts['skills']} skills, {del_counts['exercises']} exercises, {del_counts['sources']} pack sources"
+                )
+                print(
+                    f"  Kept (legacy_pack with history): "
+                    f"{kept_counts['skills']} skills, {kept_counts['exercises']} exercises"
+                )
+                if dry_run:
+                    print("Run with --yes to back up the database and apply this purge.")
             return 0
 
         if args.command == "delete":

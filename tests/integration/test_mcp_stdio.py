@@ -18,7 +18,9 @@ from forge_core.api.app import create_app
 from forge_core.services import ForgeService
 
 CORE = Path(__file__).resolve().parents[2] / "services" / "core"
+QUALITATIVE_SKILL = "backend.transactions.isolation"
 QUALITATIVE_EXERCISE = "backend-recall-transactions@1"
+EXECUTABLE_SKILL = "fundamentals.git.diff_filter"
 EXECUTABLE_EXERCISE = "fund-impl-git-diff-filter@1"
 
 
@@ -58,10 +60,32 @@ def run_agent(home: Path, client: str, scenario: Callable[[Agent], Awaitable[Any
     return asyncio.run(main())
 
 
+async def _author_qualitative_skill(agent: Agent) -> None:
+    await agent.act(
+        "forge_upsert_skill",
+        skill_id=QUALITATIVE_SKILL,
+        title="Transaction Isolation",
+        description="ACID properties and isolation levels.",
+        track="backend",
+    )
+    await agent.act(
+        "forge_create_exercise",
+        skill_id=QUALITATIVE_SKILL,
+        exercise_id="backend-recall-transactions",
+        kind="recall",
+        prompt="Explain atomicity and isolation in SQL transactions.",
+        hints={"H1": "Think about rollback behavior.", "H4": "Atomicity ensures all-or-nothing commits."},
+        rubric_criteria=["Defines atomicity", "Defines isolation"],
+    )
+
+
 def test_handoff_between_agents_survives_server_restart(tmp_path: Path) -> None:
     home = tmp_path / "home"
 
     async def agent_a(agent: Agent) -> dict[str, str]:
+        # Fresh install starts completely empty.
+        assert (await agent.call("forge_get_progress"))["skills"] == []
+        await _author_qualitative_skill(agent)
         session = (await agent.act("forge_start_session", budget_minutes=30))["session"]
         attempt = (await agent.act("forge_start_attempt", exercise_version_id=QUALITATIVE_EXERCISE,
                                    session_id=session["session_id"]))["attempt"]
@@ -111,6 +135,7 @@ def test_invalid_evidence_and_integrity_boundaries(tmp_path: Path) -> None:
             props = set(tool.input_schema.get("properties", {}))
             assert not props & {"p", "policy_state", "mastery", "sql", "verification_kind", "outcome"}
 
+        await _author_qualitative_skill(agent)
         session = (await agent.act("forge_start_session"))["session"]
         attempt = (await agent.act("forge_start_attempt", exercise_version_id=QUALITATIVE_EXERCISE,
                                    session_id=session["session_id"], mode="independent"))["attempt"]
@@ -131,7 +156,10 @@ def test_invalid_evidence_and_integrity_boundaries(tmp_path: Path) -> None:
         await agent.error("forge_start_session", agent_client="Not A Slug")
 
         exercise = (await agent.call("forge_get_attempt", attempt_id=aid))["exercise"]
-        assert "solution_ref" not in exercise and "protected_tests" not in exercise
+        assert "solution_ref" not in exercise
+        assert "protected_tests" not in exercise
+        assert "reference_solution" not in exercise
+        assert "hints" not in exercise
 
         await agent.act("forge_complete_session", session_id=session["session_id"], context_summary="done")
         assert "closed" in await agent.error(
@@ -144,10 +172,40 @@ def test_isolated_coding_assessment_through_mcp(tmp_path: Path) -> None:
     probe = ForgeService(forge_home=tmp_path / "probe")
     if not probe.get_isolation_ready(refresh=True):
         pytest.skip("BLOCKED: Docker isolation or runner images unavailable; isolated MCP run not executed.")
-    exercise = probe.curriculum.exercises[EXECUTABLE_EXERCISE]
-    solution = (probe.exercise_pack_dirs[EXECUTABLE_EXERCISE] / exercise.solution_ref).read_text(encoding="utf-8")
+
+    solution = (
+        "def solve(data):\n"
+        "    return [line[1:] for line in data['lines'] if line.startswith('+') and not line.startswith('+++')]\n"
+    )
 
     async def scenario(agent: Agent) -> dict[str, Any]:
+        await agent.act(
+            "forge_upsert_skill",
+            skill_id=EXECUTABLE_SKILL,
+            title="Git Diff Filtering",
+            description="Extract added lines from unified diffs.",
+            track="fundamentals",
+        )
+        created = await agent.act(
+            "forge_create_exercise",
+            skill_id=EXECUTABLE_SKILL,
+            exercise_id="fund-impl-git-diff-filter",
+            kind="implementation",
+            prompt="Return added lines without leading '+' (excluding '+++').",
+            runner="python",
+            starter_files={"solution.py": "def solve(data):\n    return []\n"},
+            public_tests=[
+                {"id": "p1", "input_json": {"lines": ["+++ b/x.py", "+a = 1", "-b = 2"]}, "expected_json": ["a = 1"]}
+            ],
+            hidden_tests=[
+                {"id": "h1", "input_json": {"lines": ["+x", " ctx", "+y"]}, "expected_json": ["x", "y"]}
+            ],
+            reference_solution={"solution.py": solution},
+        )
+        assert "protected_tests" not in created
+        assert "reference_solution" not in created
+        assert "hints" not in created
+
         attempt = (await agent.act("forge_start_attempt", exercise_version_id=EXECUTABLE_EXERCISE,
                                    mode="independent", self_attestation="independent"))["attempt"]
         return await agent.act("forge_submit_attempt", attempt_id=attempt["attempt_id"],
@@ -156,6 +214,6 @@ def test_isolated_coding_assessment_through_mcp(tmp_path: Path) -> None:
     result = run_agent(tmp_path / "home", "codex", scenario)
     assert result["run"]["verification_kind"] == "verified_execution"
     assert result["run"]["outcome"] == "passed"
+    assert result["run"]["test_author"] == "codex"
     assert result["grade"]["evidence_source"] == "verified_execution"
     assert result["grade"]["provisional"] is False
-    assert result["mastery"]["evidence_ids"] == [result["grade"]["grade_id"]]

@@ -1,1 +1,0 @@
-`READ COMMITTED` takes a fresh snapshot per statement, so two `SELECT` statements in one transaction can observe newly committed concurrent updates (non-repeatable read). `REPEATABLE READ` holds one transaction-start snapshot and raises a serialization error (`40001`) if two concurrent transactions update the same row, requiring the caller to retry safely.

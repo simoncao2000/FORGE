@@ -14,14 +14,14 @@ claude mcp add --scope user forge -- "$PWD/.venv/bin/forge" mcp
 mkdir -p ~/.claude/skills/forge && cp skills/forge/SKILL.md ~/.claude/skills/forge/
 ```
 
-Then ask your agent to teach you a skill. Setup for Codex, Antigravity, OpenCode, generic MCP clients and a CLI-only fallback (`forge tool <name> key=value ...`) is in [docs/agents/SETUP.md](docs/agents/SETUP.md). The design is recorded in [ADR-003](docs/decisions/003-agent-first-mcp.md).
+Then ask your agent to teach you any engineering topic. New installs start empty: your agent authors skills, prerequisites, exercises, and learning objectives through FORGE tools while FORGE stays the single source of truth. Setup for Codex, Antigravity, OpenCode, generic MCP clients and a CLI-only fallback (`forge tool <name> key=value ...`) is in [docs/agents/SETUP.md](docs/agents/SETUP.md). The design is recorded in [ADR-003](docs/decisions/003-agent-first-mcp.md) and [ADR-004](docs/decisions/004-agent-authored-curriculum.md).
 
 ## Architecture
 
 ```text
 Coding agent -> stdio MCP (forge mcp) / CLI (forge tool) -> ForgeService
 React companion dashboard (apps/web) -> Loopback FastAPI + CSRF/Session Middleware -> ForgeService
-      -> Curriculum DAG & 8 Content Packs (50 skills)
+      -> Agent-Authored Skill DAG & Quarantined Exercises (SQLite source of truth)
       -> Deterministic BKT + Mastery Policy + ZoneInfo Spaced Scheduler
       -> FTS5 SourceIndex (SSRF-safe opt-in fetch)
       -> Read-Only Git Snapshot Indexer, Handoff & Diff-Import Workflow
@@ -34,13 +34,12 @@ React companion dashboard (apps/web) -> Loopback FastAPI + CSRF/Session Middlewa
 | Surface | Capability |
 |---|---|
 | **Mission Home** | 15/30/60/90-minute budgeted plan, separate project vs mastery meters, due reviews, ranked task rationales |
-| **Skill Atlas** | Interactive keyboard-accessible prerequisite DAG + searchable list, track filters, BKT history & calibration disclaimer |
+| **Skill Atlas** | Interactive keyboard-accessible prerequisite DAG + searchable list, dynamic track filters, BKT history & calibration disclaimer |
 | **Project Lab** | Read-only Git snapshot import, skill-map hypotheses, progressive hints (`H0`–`H4`), isolated runner, handoff & diff import |
 | **Interview Arena** | Timed or untimed independent mock interviews with AI hints disabled and execution vs rubric breakdown |
 | **Evidence Journal** | Chronological event ledger, Section 14 metrics, interactive ML Learning Lab (`synthetic=true`), cited Markdown/JSON export |
 
-**Included v1 Curriculum Packs (`content/packs/`):**
-`01_fundamentals` · `02_backend_supabase` (PostgreSQL RLS) · `03_aws` (simulated IAM/S3) · `04_rust` · `05_pdfium_systems` (simulator + optional `pypdfium2`) · `06_ml_llm` · `07_frontend_perf` · `08_interviews_ownership`
+**Empty-by-default curriculum:** New installs start with `0` skills and `0` exercises. External agents create skills (`forge_upsert_skill`), prerequisite edges (`forge_add_prerequisite`), quarantined executable or qualitative exercises (`forge_create_exercise`), and learning objectives (`forge_set_learning_objectives`) for any topic. Upgrading from a pre-1.2 database? Run `forge content purge-preloaded` (dry-run by default; `--yes` creates a backup and removes untouched preloaded pack rows while preserving all learner history as `legacy_pack`).
 
 ## Setup
 
@@ -97,10 +96,11 @@ forge serve --host 127.0.0.1 --port 8420
 - `forge handoff <project-id> [--ticket <text>] --out handoff.md` — Export Markdown agent handoff contract.
 - `forge import-diff <project-id> --commit <sha>` — Import external commit diff read-only and generate a transfer task.
 - `forge evidence export [--project <id>] --out case-study.md [--format md|json]` — Export cited, secret-redacted portfolio evidence.
+- `forge content purge-preloaded [--dry-run] [--yes] [--json]` — Safely remove untouched preloaded pack rows from upgraded databases after writing an automatic backup, keeping any row with learner history marked `legacy_pack`.
 - `forge backup --out backup.db` / `forge restore --in backup.db --yes` — Atomic SQLite backup and integrity-checked restore.
 - `forge delete [--project <id>] [--skill <id>] [--all] --yes` — Scoped deletion with deterministic view replay.
 - `forge verify [--json]` — Run `A01`–`A32` conformance gates and report `PASSED`, `FAILED`, or `BLOCKED` honestly.
-- `forge mcp` — Serve the 24 `forge_*` agent tools over stdio MCP.
+- `forge mcp` — Serve the 31 `forge_*` agent tools over stdio MCP.
 - `forge tool [<name> key=value ...]` — Call one agent tool directly with JSON output; omit the name to list tools.
 
 ## Security, Privacy & Scope
@@ -122,4 +122,4 @@ Latest verified release run on macOS arm64 (Python 3.13.13, Docker 28.4.0):
 - [SPEC.md](SPEC.md) · [CHANGELOG.md](CHANGELOG.md) · [LICENSE](LICENSE)
 - [Architecture Overview](docs/architecture/overview.md) · [Threat Model](docs/security/threat_model.md)
 - [Traceability Matrix (A01–A32)](docs/evaluation/traceability_matrix.md) · [Performance Report (A31)](docs/evaluation/performance_report.md)
-- [ADR-001: Modular Monolith & Event Ledger](docs/decisions/001-modular-monolith-and-event-ledger.md) · [ADR-002: Isolated Black-Box Runner & BKT Policy](docs/decisions/002-isolated-blackbox-runner-and-bkt-policy.md)
+- [ADR-001: Modular Monolith & Event Ledger](docs/decisions/001-modular-monolith-and-event-ledger.md) · [ADR-002: Isolated Black-Box Runner & BKT Policy](docs/decisions/002-isolated-blackbox-runner-and-bkt-policy.md) · [ADR-003: Agent-First MCP](docs/decisions/003-agent-first-mcp.md) · [ADR-004: Agent-Authored Curriculum](docs/decisions/004-agent-authored-curriculum.md)

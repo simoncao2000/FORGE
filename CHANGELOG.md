@@ -4,7 +4,22 @@ All notable changes to FORGE are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Agent-authored curriculum (empty by default):** New installs start with `0` skills and `0` exercises; SQLite is the sole curriculum store ([ADR-004](docs/decisions/004-agent-authored-curriculum.md), migration `004_agent_authored_curriculum.sql`).
+- **Curriculum authoring tools (`forge mcp` / `forge tool`, 31 tools total):** `forge_upsert_skill`, `forge_add_prerequisite`, `forge_remove_prerequisite`, `forge_create_exercise` (quarantined via `validate_exercise_quarantine`, hash-frozen tests, immutable once attempts exist, superseding versions), `forge_set_learning_objectives`, `forge_list_activity`, and `forge_list_sessions`.
+- **Evidence attribution for agent-authored tests:** Learner code passing agent-authored frozen tests in verified isolation records `verified_execution` with `test_author` attached to runs, grades, events, and portfolio exports.
+- **Safe preloaded content migration:** `forge content purge-preloaded` (`--dry-run` default, `--yes` writes an atomic backup via `backup_data`, deletes untouched legacy rows, preserves all rows with learner history marked `legacy_pack`, idempotent).
+- **Dashboard read endpoints:** `GET /api/v1/activity` (paged, newest first), `GET /api/v1/sessions` (paged, newest first), and `GET /api/v1/agent/status`.
+
+### Fixed
+- Excluded `hints` (alongside hidden tests and reference solutions) from `_public_exercise_dict` so hints are only accessible via `request_attempt_hint`.
+- Blocked `save_draft`, `request_attempt_hint`, and `submit_attempt` on closed sessions.
+- Restricted `propose_assessment` strictly to qualitative (`manual`) exercises.
+- Bounded tool inputs (`record_decision`, `add_project`/`refresh_project`, `assessment_kind`, qualitative `submission_files`), added `agent_client` to `SOLUTION_REVEALED` events, and preserved string-typed arguments in `forge tool`.
+- Removed hardcoded pack track filters and zero-denominator `0%` clamping in `apps/web`.
+
 ### Removed
+- **Preloaded curriculum packs:** deleted `content/packs/`, `load_curriculum`, `check_content_migration`, and automatic startup pack syncing (retained `content/fixtures/` for the Section 7.5 ML lab and `pypdfium2` fixture).
 - **In-app LLM integration:** deleted `services/core/forge_core/tutoring/`, `POST /api/v1/tutor/ask`, `ModelCall`, `ProviderError`, `BudgetExceededError`, `live_provider` pytest marker, and all in-app tutor/credential UI and configuration. FORGE makes zero outbound LLM calls; teaching, qualitative proposals, and transfer exercises come exclusively from external agents over `forge mcp` / `forge tool` ([ADR-003](docs/decisions/003-agent-first-mcp.md)).
 - **`model_calls` table:** dropped via migration `003_drop_model_calls.sql` while keeping all learner, session, attempt, grade, and event ledger data intact.
 

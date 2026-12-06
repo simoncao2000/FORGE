@@ -30,6 +30,15 @@ Pinned Runner Images Built/Verified:
 - [x] Tests: `tests/conformance/test_a01_a02_a03_a05_a22_agent_boundary.py`, `tests/unit/test_agent_first.py`, `tests/integration/test_mcp_stdio.py`
 - Agent verification: Claude Code and OpenCode connected locally; Codex config accepted (no live model call); Antigravity documented only
 
+## Agent-Authored Curriculum & Empty-by-Default Installs (v1.2.0-dev)
+- [x] Storage: `004_agent_authored_curriculum.sql` adds `origin`/`author`/`difficulty` on `skills`, normalized `skill_prerequisites` edge table (with backfill), inline execution & provenance columns on `exercise_versions`, `learning_objectives` on `learners`/`sessions`, and `runs.test_author`
+- [x] Removed `content/packs/`, `load_curriculum`, `check_content_migration`, and `_sync_curriculum`; DB is the sole source of truth and fresh `forge init` starts empty (`0` skills, `0` exercises)
+- [x] Authoring tools (MCP + `forge tool`, now 31 tools total): `forge_upsert_skill`, `forge_add_prerequisite`, `forge_remove_prerequisite`, `forge_create_exercise` (quarantined + hash-frozen + superseding versions), `forge_set_learning_objectives`, plus `forge_list_activity` and `forge_list_sessions`
+- [x] Dashboard read endpoints: `GET /api/v1/activity`, `GET /api/v1/sessions`, `GET /api/v1/agent/status`; honest unassessed reporting (`p: null`, `fraction: null` on zero denominators)
+- [x] Safe migration: `forge content purge-preloaded` (`--dry-run` default, `--yes` writes backup via `backup_data`, keeps items with history as `legacy_pack`, idempotent)
+- [x] Security & review hardening: excluded `hints` from `_public_exercise_dict`, enforced closed-session guards on draft/hint/submit, restricted `propose_assessment` to qualitative exercises, bounded tool inputs, tagged `SOLUTION_REVEALED` with `agent_client`, fixed `forge tool` string arg parsing
+- [x] Docs: ADR-004, updated `skills/forge/SKILL.md`, `SPEC.md`, `README.md`, `docs/agents/SETUP.md`, `CHANGELOG.md`
+
 ## Blocked / Environment Notes
 - All 32 conformance gates (`A01`–`A32`) run locally with zero external API keys required when Docker + pinned runner images are present.
 - Windows runtime execution was not tested on a native Windows host (path handling uses `pathlib.Path` + `PurePosixPath` cross-platform helpers).

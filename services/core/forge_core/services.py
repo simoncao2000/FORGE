@@ -13,11 +13,9 @@ import sqlite3
 import threading
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 from forge_core.config import (
     ForgeConfig,
@@ -34,9 +32,12 @@ from forge_core.domain.models import (
     AGENT_EVIDENCE_SOURCES,
     AssistanceMode,
     AttemptState,
+    ContentOrigin,
     ExerciseKind,
     HintLevel,
+    LearningObjective,
     MasteryLabel,
+    ObjectiveKind,
     ReviewState,
     RunOutcome,
     SelfAttestation,
@@ -59,7 +60,12 @@ from forge_core.export.portfolio import export_portfolio_evidence
 from forge_core.learning.assistance import request_hint as apply_hint_request
 from forge_core.learning.bkt import is_bkt_eligible
 from forge_core.learning.evaluation import evaluate_learning_effectiveness
-from forge_core.learning.graph import CurriculumExercise, CurriculumGraph, load_curriculum
+from forge_core.learning.graph import (
+    CurriculumGraph,
+    build_curriculum_graph,
+    compute_content_hash,
+    validate_prerequisite_edge,
+)
 from forge_core.learning.mastery import effective_display_label, replay_learning_state
 from forge_core.learning.ml_lab import run_ml_learning_lab
 from forge_core.learning.scheduler import Scheduler, _zone, review_date, schedule_review
@@ -71,9 +77,16 @@ from forge_core.projects.workflow import (
     propose_project_skills,
 )
 from forge_core.retrieval.source_index import SourceIndex
-from forge_core.runner.controller import TrustedTestController, resolve_trusted_template
+from forge_core.runner.controller import (
+    MAX_SUBMISSION_BYTES,
+    MAX_SUBMISSION_FILES,
+    TrustedTestController,
+    resolve_trusted_template,
+    validate_relative_path,
+)
 from forge_core.runner.isolation import check_isolation
 from forge_core.runner.postgres_runner import PostgresRLSRunner
+from forge_core.runner.quarantine import validate_exercise_quarantine
 from forge_core.storage.db import Database
 from forge_core.storage.evidence_store import EvidenceStore, ReplayReducer
 from forge_core.storage.repositories import ForgeRepository, _upsert
@@ -87,10 +100,37 @@ CALIBRATION_DISCLAIMER = (
 
 
 AGENT_CLIENT_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,79}$")
 MAX_CONTEXT_SUMMARY_CHARS = 4000
 MAX_PROPOSAL_TEXT_CHARS = 8000
 MAX_PROPOSAL_CRITERIA = 50
 MAX_EXERCISE_PROMPT_CHARS = 8000
+MAX_SKILL_TITLE_CHARS = 200
+MAX_SKILL_DESC_CHARS = 2000
+MAX_TRACK_CHARS = 120
+MAX_SOURCES_PER_SKILL = 20
+MAX_MISCONCEPTIONS_PER_SKILL = 20
+MAX_TEST_CASES = 100
+MAX_OBJECTIVES = 50
+MAX_DECISION_TEXT_CHARS = 2000
+MAX_DECISION_RATIONALE_CHARS = 8000
+MAX_DECISION_ALTERNATIVES = 20
+MAX_DECISION_LINKS = 50
+MAX_ALIAS_CHARS = 120
+MAX_TICKET_CHARS = 8000
+MAX_SUBMISSION_KEY_CHARS = 256
+VALID_ASSESSMENT_KINDS = frozenset({"diagnostic", "practice", "delayed_review", "interview"})
+
+_TEMPLATE_VERIFICATION_KIND: dict[str, VerificationKind] = {
+    "manual": VerificationKind.RUBRIC_ONLY,
+    "python_blackbox": VerificationKind.VERIFIED_EXECUTION,
+    "ts_blackbox": VerificationKind.VERIFIED_EXECUTION,
+    "rust_blackbox": VerificationKind.VERIFIED_EXECUTION,
+    "postgres_rls": VerificationKind.VERIFIED_EXECUTION,
+    "aws_sim": VerificationKind.SIMULATED_ENVIRONMENT,
+    "pdfium_sim": VerificationKind.SIMULATED_ENVIRONMENT,
+    "pdfium_real": VerificationKind.REAL_LIBRARY_EXECUTION,
+}
 
 _SUBMITTED_STATES = (AttemptState.GRADED, AttemptState.EVALUATION_FAILED)
 
@@ -110,17 +150,56 @@ def validate_agent_client(agent_client: str | None) -> str | None:
     return agent_client
 
 
+def _require_agent_client(agent_client: str | None) -> str:
+    validated = validate_agent_client(agent_client)
+    if validated is None:
+        raise ValidationError("agent_client is required.")
+    return validated
+
+
+def _validate_slug(value: str, *, field: str) -> str:
+    if not isinstance(value, str) or not SLUG_PATTERN.fullmatch(value):
+        raise ValidationError(
+            f"{field} must be a lowercase slug (letters, digits, '.', '_', '-'; max 80)."
+        )
+    return value
+
+
 def _agent_tag(agent_client: str | None) -> dict[str, str]:
     return {"agent_client": agent_client} if agent_client else {}
 
 
 def _bounded_text(value: str, *, field: str, limit: int, required: bool = False) -> str:
+    if not isinstance(value, str):
+        raise ValidationError(f"{field} must be a string.")
     text = value.strip()
     if required and not text:
         raise ValidationError(f"{field} is required.")
     if len(text) > limit:
         raise ValidationError(f"{field} exceeds {limit} characters.")
     return text
+
+
+def _validate_files_map(files: Mapping[str, str], *, field: str, require_relative: bool = True) -> dict[str, str]:
+    if not isinstance(files, Mapping):
+        raise ValidationError(f"{field} must be a mapping of path to text.")
+    if len(files) > MAX_SUBMISSION_FILES:
+        raise ValidationError(f"{field} exceeds maximum file count ({MAX_SUBMISSION_FILES}).")
+    normalized: dict[str, str] = {}
+    total_bytes = 0
+    for raw_key, content in files.items():
+        if not isinstance(raw_key, str) or not raw_key or len(raw_key) > MAX_SUBMISSION_KEY_CHARS:
+            raise ValidationError(
+                f"{field} key must be a non-empty string up to {MAX_SUBMISSION_KEY_CHARS} characters."
+            )
+        if not isinstance(content, str):
+            raise ValidationError(f"{field}['{raw_key}'] must be text.")
+        key = str(validate_relative_path(raw_key)) if require_relative else raw_key
+        total_bytes += len(content.encode("utf-8"))
+        if total_bytes > MAX_SUBMISSION_BYTES:
+            raise ValidationError(f"{field} exceeds maximum total size ({MAX_SUBMISSION_BYTES} bytes).")
+        normalized[key] = content
+    return normalized
 
 
 def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
@@ -133,32 +212,20 @@ def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any
     return merged
 
 
-def _build_pack_exercise_dirs(packs_root: Path) -> dict[str, Path]:
-    mapping: dict[str, Path] = {}
-    if not packs_root.is_dir():
-        return mapping
-    for pack_yaml in sorted(packs_root.rglob("pack.yaml")):
-        raw = yaml.safe_load(pack_yaml.read_text(encoding="utf-8")) or {}
-        for ex in raw.get("exercises", []):
-            mapping[f"{ex['exercise_id']}@{ex['version']}"] = pack_yaml.parent
-    return mapping
-
-
 def _public_exercise_dict(ex: models.ExerciseVersion) -> dict[str, Any]:
     data = ex.model_dump(
         mode="json",
-        exclude={"solution_ref", "negative_solution_ref", "protected_tests"},
+        exclude={"solution_ref", "negative_solution_ref", "protected_tests", "reference_solution", "hints"},
     )
-    if isinstance(ex, CurriculumExercise):
-        data["file_allowlist"] = list(ex.file_allowlist)
-        data["public_tests"] = list(ex.public_tests)
-        data["protected_tests_count"] = len(ex.protected_tests)
-        data["is_executable"] = resolve_trusted_template(ex) != "manual"
-    else:
-        data["file_allowlist"] = ["response.md"]
-        data["public_tests"] = []
-        data["protected_tests_count"] = 0
-        data["is_executable"] = False
+    template = resolve_trusted_template(ex)
+    data["file_allowlist"] = list(ex.file_allowlist) if ex.file_allowlist else (
+        ["response.md"] if template == "manual" else []
+    )
+    data["starter_files"] = dict(ex.starter_files)
+    data["public_tests"] = list(ex.public_tests)
+    data["protected_tests_count"] = len(ex.protected_tests)
+    data["available_hint_levels"] = sorted(ex.hints.keys())
+    data["is_executable"] = template != "manual"
     return data
 
 
@@ -211,11 +278,6 @@ class ForgeService:
         self.repo = ForgeRepository(self.db)
         self.source_index = SourceIndex(self.db)
 
-        self.packs_root = self.repo_root / "content" / "packs"
-        self.curriculum: CurriculumGraph = load_curriculum(self.packs_root)
-        self.exercise_pack_dirs: dict[str, Path] = _build_pack_exercise_dirs(self.packs_root)
-        self._sync_curriculum()
-
         self.scheduler = Scheduler(self.config)
         self.postgres_runner = PostgresRLSRunner()
         self.controller = TrustedTestController(
@@ -227,6 +289,26 @@ class ForgeService:
         self._active_cancel_events: dict[str, threading.Event] = {}
         self._isolation_ready_cache: bool | None = None
 
+    @property
+    def curriculum(self) -> CurriculumGraph:
+        """Build the current curriculum DAG directly from persisted SQLite records."""
+        return self._load_curriculum_graph(latest_exercises_only=True)
+
+    def _load_curriculum_graph(self, *, latest_exercises_only: bool = True) -> CurriculumGraph:
+        skills = self.repo.list(models.Skill)
+        skill_versions = self.repo.list(models.SkillVersion)
+        prerequisites = self.repo.list(models.SkillPrerequisite)
+        exercises = self.repo.list(models.ExerciseVersion)
+        sources = [s for s in self.repo.list(models.Source) if s.source_kind != "repo_snapshot"]
+        return build_curriculum_graph(
+            skills,
+            skill_versions,
+            exercises,
+            prerequisites=prerequisites,
+            sources=sources,
+            latest_exercises_only=latest_exercises_only,
+        )
+
     def get_isolation_ready(self, *, refresh: bool = False) -> bool:
         """Return cached isolated container availability without slowing health polls."""
         if self._isolation_ready_cache is None or refresh:
@@ -234,72 +316,9 @@ class ForgeService:
             self._isolation_ready_cache = bool(iso.available and all(iso.images_ready.values()))
         return self._isolation_ready_cache
 
-    def _sync_curriculum(self) -> None:
-        with self.db.transaction() as conn:
-            for skill_id in self.curriculum.topological_order:
-                skill = self.curriculum.skills[skill_id]
-                _upsert(
-                    conn,
-                    models.Skill(
-                        skill_id=skill.skill_id,
-                        pack_id=skill.pack_id,
-                        title=skill.title,
-                        description=skill.description,
-                        track=skill.track,
-                        current_version=skill.current_version,
-                        is_practical=skill.is_practical,
-                    ),
-                )
-            for sv in self.curriculum.skill_versions.values():
-                _upsert(conn, sv)
-            for ex in self.curriculum.exercises.values():
-                _upsert(
-                    conn,
-                    models.ExerciseVersion(
-                        exercise_version_id=ex.exercise_version_id,
-                        exercise_id=ex.exercise_id,
-                        skill_id=ex.skill_id,
-                        skill_version=ex.skill_version,
-                        version=ex.version,
-                        kind=ex.kind,
-                        difficulty=ex.difficulty,
-                        expected_minutes=ex.expected_minutes,
-                        runner=ex.runner,
-                        verification_kind=ex.verification_kind,
-                        simulation_label=ex.simulation_label,
-                        prompt=ex.prompt,
-                        prompt_vi=ex.prompt_vi,
-                        starter_code=ex.starter_code,
-                        hints=ex.hints,
-                        rubric=ex.rubric,
-                        fixture_hash=ex.fixture_hash,
-                        test_hash=ex.test_hash,
-                        rubric_hash=ex.rubric_hash,
-                        solution_ref=ex.solution_ref,
-                        quarantine_status=ex.quarantine_status,
-                        is_diagnostic=ex.is_diagnostic,
-                        is_transfer=ex.is_transfer,
-                        is_recall=ex.is_recall,
-                    ),
-                )
-            existing_hashes = {
-                row["source_id"]: row["content_hash"]
-                for row in conn.execute("SELECT source_id, content_hash FROM sources WHERE project_id IS NULL")
-            }
-
-        stale_or_new = [
-            src
-            for src in self.curriculum.sources.values()
-            if existing_hashes.get(src.source_id) != src.content_hash
-        ]
-        if stale_or_new:
-            self.source_index.index_sources(stale_or_new, project_id=None, scope="pack_doc")
-
     def _build_replay_reducer(self) -> ReplayReducer:
-        all_exercises: dict[str, models.ExerciseVersion] = dict(self.curriculum.exercises)
-        for ex in self.repo.list(models.ExerciseVersion):
-            all_exercises.setdefault(ex.exercise_version_id, ex)
-        skills = self.curriculum.skills
+        all_exercises = {ex.exercise_version_id: ex for ex in self.repo.list(models.ExerciseVersion)}
+        skills = {s.skill_id: s for s in self.repo.list(models.Skill)}
         cfg = self.config
 
         def _reducer(events: list[models.LearningEvent]) -> tuple[list[models.MasteryView], list[models.Review]]:
@@ -336,24 +355,21 @@ class ForgeService:
         return learner
 
     def _resolve_exercise(self, exercise_version_id: str) -> models.ExerciseVersion:
-        ex = self.curriculum.exercises.get(exercise_version_id)
-        if ex is not None:
-            return ex
         stored = self.repo.get(models.ExerciseVersion, exercise_version_id)
         if stored is None:
             raise NotFoundError(f"Unknown exercise version '{exercise_version_id}'.")
         return stored
 
     def _read_solution_text(self, exercise: models.ExerciseVersion) -> str | None:
-        if not exercise.solution_ref:
-            return None
-        pack_dir = self.exercise_pack_dirs.get(exercise.exercise_version_id)
-        if pack_dir is None:
-            return None
-        candidate = (pack_dir / exercise.solution_ref).resolve()
-        if not candidate.is_relative_to(pack_dir.resolve()) or not candidate.is_file():
-            return None
-        return candidate.read_text(encoding="utf-8")
+        if exercise.reference_solution:
+            if len(exercise.reference_solution) == 1:
+                return next(iter(exercise.reference_solution.values()))
+            parts = [
+                f"# {path}\n{content}"
+                for path, content in sorted(exercise.reference_solution.items())
+            ]
+            return "\n\n".join(parts)
+        return None
 
     # ------------------------------------------------------------------
     # Workspace & Diagnostics
@@ -364,16 +380,16 @@ class ForgeService:
         if not cfg_path.exists():
             save_config(self.config, cfg_path)
         self.db.migrate()
-        self._sync_curriculum()
         learner = self.ensure_learner()
+        curriculum = self.curriculum
         return {
             "forge_home": str(self.forge_home),
             "config_path": str(cfg_path),
             "db_path": str(self.db.db_path),
             "learner": learner.model_dump(mode="json"),
-            "skills_count": len(self.curriculum.skills),
-            "exercises_count": len(self.curriculum.exercises),
-            "sources_count": len(self.curriculum.sources),
+            "skills_count": len(curriculum.skills),
+            "exercises_count": len(curriculum.exercises),
+            "sources_count": len(curriculum.sources),
         }
 
     def doctor(self) -> dict[str, Any]:
@@ -513,14 +529,15 @@ class ForgeService:
             if grade is not None and grade.result == "fail":
                 misconceptions[att.skill_id] = 1.0
 
+        curriculum = self.curriculum
         plan = self.scheduler.plan(
-            self.curriculum.skills,
+            curriculum.skills,
             mastery_views,
             reviews,
-            self.curriculum.exercises,
+            curriculum.exercises,
             project_skills=project_weights,
             misconceptions=misconceptions,
-            skill_versions=self.curriculum.skill_versions,
+            skill_versions=curriculum.skill_versions,
             budget_minutes=minutes,
             now_utc=now_utc,
             timezone=tz,
@@ -529,8 +546,8 @@ class ForgeService:
 
         enriched_tasks: list[dict[str, Any]] = []
         for task in plan.tasks:
-            skill = self.curriculum.skills.get(task.skill_id)
-            ex = self.curriculum.exercises.get(task.exercise_version_id)
+            skill = curriculum.skills.get(task.skill_id)
+            ex = curriculum.exercises.get(task.exercise_version_id)
             enriched_tasks.append(
                 {
                     **task.model_dump(mode="json"),
@@ -547,7 +564,7 @@ class ForgeService:
         due_reviews: list[dict[str, Any]] = []
         for sid, rev in sorted(reviews.items()):
             if rev.state != ReviewState.COMPLETED and review_date(rev, tz) <= today_local:
-                skill = self.curriculum.skills.get(sid)
+                skill = curriculum.skills.get(sid)
                 overdue_days = (today_local - review_date(rev, tz)).days
                 due_reviews.append(
                     {
@@ -573,6 +590,7 @@ class ForgeService:
             ):
                 runs = all_runs_by_attempt.get(att.attempt_id, [])
                 latest_run = runs[-1] if runs else None
+                ex_obj = self._resolve_exercise(att.exercise_version_id)
                 recent_independent.append(
                     {
                         "attempt_id": att.attempt_id,
@@ -582,9 +600,10 @@ class ForgeService:
                         "verification_kind": (
                             latest_run.verification_kind.value
                             if latest_run
-                            else self._resolve_exercise(att.exercise_version_id).verification_kind.value
+                            else ex_obj.verification_kind.value
                         ),
                         "simulation_label": latest_run.simulation_label if latest_run else None,
+                        "test_author": (latest_run.test_author if latest_run else None) or ex_obj.author,
                     }
                 )
             if len(recent_independent) >= 10:
@@ -595,12 +614,13 @@ class ForgeService:
         review_due_count = 0
         assessed_count = 0
         skills_needing_practice: list[dict[str, Any]] = []
-        for sid in self.curriculum.topological_order:
-            skill = self.curriculum.skills[sid]
+        for sid in curriculum.topological_order:
+            skill = curriculum.skills[sid]
             view = mastery_views.get(sid)
             rev = reviews.get(sid)
+            observed = view is not None and bool(view.evidence_ids)
             label = effective_display_label(view, rev, today_local, timezone=tz)
-            if view is not None and view.evidence_ids:
+            if observed:
                 assessed_count += 1
             if label == MasteryLabel.INDEPENDENTLY_DEMONSTRATED:
                 demonstrated_count += 1
@@ -616,7 +636,7 @@ class ForgeService:
                         "title": skill.title,
                         "track": skill.track,
                         "display_label": label.value,
-                        "p": view.p if view is not None else None,
+                        "p": view.p if observed else None,
                         "project_relevant": sid in project_weights,
                     }
                 )
@@ -637,7 +657,7 @@ class ForgeService:
             if mastery_views.get(ps.skill_id) is not None
             and mastery_views[ps.skill_id].policy_state == MasteryLabel.INDEPENDENTLY_DEMONSTRATED
         )
-        total_skills = len(self.curriculum.skills)
+        total_skills = len(curriculum.skills)
 
         active_sessions = (
             [
@@ -672,21 +692,25 @@ class ForgeService:
             "due_reviews": due_reviews,
             "recent_independent_evidence": recent_independent,
             "skills_needing_practice": skills_needing_practice[:12],
+            "learning_objectives": [
+                obj.model_dump(mode="json") for obj in (learner.learning_objectives if learner else [])
+            ],
             "project_completion": {
                 "project_id": current_project.project_id if current_project else None,
                 "mapped_skills": len(project_skill_rows),
                 "approved_skills": len(approved_ps),
                 "demonstrated_mapped_skills": completed_project_skills,
                 "decisions_recorded": decisions_count,
-                "fraction": round(completed_project_skills / len(approved_ps), 4) if approved_ps else 0.0,
+                "fraction": round(completed_project_skills / len(approved_ps), 4) if approved_ps else None,
             },
             "learning_progress": {
                 "total_skills": total_skills,
                 "assessed_skills": assessed_count,
+                "unassessed_skills": total_skills - assessed_count,
                 "practicing_skills": practicing_count,
                 "review_due_skills": review_due_count,
                 "demonstrated_skills": demonstrated_count,
-                "fraction": round(demonstrated_count / total_skills, 4) if total_skills else 0.0,
+                "fraction": round(demonstrated_count / total_skills, 4) if total_skills else None,
             },
             "active_sessions": active_sessions,
             "active_attempts": active_attempts,
@@ -694,6 +718,7 @@ class ForgeService:
         }
 
     def list_skills(self, track: str | None = None, q: str | None = None) -> dict[str, Any]:
+        curriculum = self.curriculum
         learner = self.get_active_learner()
         tz = learner.timezone if learner else self.config.learner.timezone
         today_local = datetime.now(UTC).astimezone(_zone(tz)).date()
@@ -715,8 +740,8 @@ class ForgeService:
         items: list[dict[str, Any]] = []
         edges: list[dict[str, str]] = []
 
-        for sid in self.curriculum.topological_order:
-            skill = self.curriculum.skills[sid]
+        for sid in curriculum.topological_order:
+            skill = curriculum.skills[sid]
             tracks.add(skill.track)
             for prereq in skill.prerequisite_ids:
                 edges.append({"from": prereq, "to": sid})
@@ -739,13 +764,16 @@ class ForgeService:
                     "title": skill.title,
                     "description": skill.description,
                     "track": skill.track,
+                    "difficulty": skill.difficulty,
+                    "origin": skill.origin.value,
+                    "author": skill.author,
                     "current_version": skill.current_version,
                     "is_practical": skill.is_practical,
                     "prerequisite_ids": list(skill.prerequisite_ids),
                     "display_label": label.value,
-                    "policy_state": view.policy_state.value if view else MasteryLabel.UNASSESSED.value,
+                    "policy_state": view.policy_state.value if observed else MasteryLabel.UNASSESSED.value,
                     "p": view.p if observed else None,
-                    "evidence_count": len(view.evidence_ids) if view else 0,
+                    "evidence_count": len(view.evidence_ids) if observed else 0,
                     "next_review_date": rev.due_local_date if rev else None,
                     "review_state": rev.state.value if rev else None,
                 }
@@ -759,10 +787,11 @@ class ForgeService:
         }
 
     def get_skill_detail(self, skill_id: str) -> dict[str, Any]:
-        skill = self.curriculum.skills.get(skill_id)
+        curriculum = self.curriculum
+        skill = curriculum.skills.get(skill_id)
         if skill is None:
             raise NotFoundError(f"Unknown skill '{skill_id}'.")
-        sv = self.curriculum.skill_versions[f"{skill_id}@{skill.current_version}"]
+        sv = curriculum.skill_versions[f"{skill_id}@{skill.current_version}"]
 
         learner = self.get_active_learner()
         tz = learner.timezone if learner else self.config.learner.timezone
@@ -785,7 +814,7 @@ class ForgeService:
 
         prereq_gaps: list[dict[str, Any]] = []
         for prereq_id in skill.prerequisite_ids:
-            p_skill = self.curriculum.skills.get(prereq_id)
+            p_skill = curriculum.skills.get(prereq_id)
             p_view = mastery_views.get(prereq_id)
             p_rev = reviews.get(prereq_id)
             p_label = effective_display_label(p_view, p_rev, today_local, timezone=tz)
@@ -799,7 +828,7 @@ class ForgeService:
                 )
 
         dependents = [
-            s.skill_id for s in self.curriculum.skills.values() if skill_id in s.prerequisite_ids
+            s.skill_id for s in curriculum.skills.values() if skill_id in s.prerequisite_ids
         ]
         dag_edges = [
             *[{"from": pid, "to": skill_id} for pid in skill.prerequisite_ids],
@@ -865,29 +894,29 @@ class ForgeService:
 
         exercises = [
             _public_exercise_dict(ex)
-            for ex in self.curriculum.exercises.values()
+            for ex in curriculum.exercises.values()
             if ex.skill_id == skill_id
         ]
         sources = [
-            self.curriculum.sources[origin].model_dump(mode="json", exclude={"content"})
+            curriculum.sources[origin].model_dump(mode="json", exclude={"content"})
             for origin in sv.sources
-            if origin in self.curriculum.sources
+            if origin in curriculum.sources
         ]
 
         return {
             "skill": skill.model_dump(mode="json"),
             "skill_version": sv.model_dump(mode="json"),
             "display_label": display_label.value,
-            "policy_state": view.policy_state.value if view else MasteryLabel.UNASSESSED.value,
+            "policy_state": view.policy_state.value if observed else MasteryLabel.UNASSESSED.value,
             "p": view.p if observed else None,
             "p_before_last": view.p_before_last if observed else None,
-            "last_explanation": view.last_explanation if view else "Unassessed: no eligible independent evidence yet.",
+            "last_explanation": view.last_explanation if observed else "Unassessed: no eligible independent evidence yet.",
             "calibration_disclaimer": CALIBRATION_DISCLAIMER,
-            "evidence_count": len(view.evidence_ids) if view else 0,
+            "evidence_count": len(view.evidence_ids) if observed else 0,
             "evidence_types": evidence_types,
-            "independent_pass_count": view.independent_pass_count if view else 0,
-            "distinct_passed_exercises": list(view.distinct_passed_exercises) if view else [],
-            "practical_verified": view.practical_verified if view else False,
+            "independent_pass_count": view.independent_pass_count if observed else 0,
+            "distinct_passed_exercises": list(view.distinct_passed_exercises) if observed else [],
+            "practical_verified": view.practical_verified if observed else False,
             "next_review_date": rev.due_local_date if rev else None,
             "review_state": rev.state.value if rev else None,
             "review_timezone": rev.timezone if rev else tz,
@@ -899,6 +928,939 @@ class ForgeService:
             "exercises": exercises,
             "sources": sources,
         }
+
+    # ------------------------------------------------------------------
+    # Agent-Authored Curriculum & Content Migration
+    # ------------------------------------------------------------------
+
+    def upsert_skill(
+        self,
+        *,
+        agent_client: str,
+        skill_id: str,
+        title: str,
+        description: str,
+        track: str,
+        difficulty: int = 2,
+        is_practical: bool = True,
+        objectives: list[str | ObjectiveKind] | None = None,
+        sources: list[str] | None = None,
+        misconceptions: list[Mapping[str, str]] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new skill or bump its version on change without rewriting history."""
+        agent_client = _require_agent_client(agent_client)
+        skill_id = _validate_slug(skill_id, field="skill_id")
+        clean_title = _bounded_text(title, field="title", limit=MAX_SKILL_TITLE_CHARS, required=True)
+        clean_desc = _bounded_text(description, field="description", limit=MAX_SKILL_DESC_CHARS, required=True)
+        clean_track = _bounded_text(track, field="track", limit=MAX_TRACK_CHARS, required=True)
+        if not isinstance(difficulty, int) or isinstance(difficulty, bool) or not 1 <= difficulty <= 5:
+            raise ValidationError("difficulty must be an integer between 1 and 5.")
+
+        if objectives is None:
+            parsed_objectives = (
+                [
+                    ObjectiveKind.CONCEPTUAL,
+                    ObjectiveKind.IMPLEMENTATION,
+                    ObjectiveKind.DEBUGGING,
+                    ObjectiveKind.TRANSFER,
+                ]
+                if is_practical
+                else [ObjectiveKind.CONCEPTUAL, ObjectiveKind.TRANSFER]
+            )
+        else:
+            parsed_objectives = []
+            for obj in objectives:
+                try:
+                    kind = obj if isinstance(obj, ObjectiveKind) else ObjectiveKind(obj)
+                except ValueError as exc:
+                    raise ValidationError(f"Unknown objective kind '{obj}'.") from exc
+                if kind not in parsed_objectives:
+                    parsed_objectives.append(kind)
+            if not parsed_objectives:
+                raise ValidationError("objectives must contain at least one valid objective kind.")
+
+        raw_sources = list(sources or [])
+        if len(raw_sources) > MAX_SOURCES_PER_SKILL:
+            raise ValidationError(f"At most {MAX_SOURCES_PER_SKILL} sources are accepted per skill.")
+        clean_sources = [_bounded_text(s, field="source", limit=500, required=True) for s in raw_sources]
+
+        raw_misconceptions = list(misconceptions or [])
+        if len(raw_misconceptions) > MAX_MISCONCEPTIONS_PER_SKILL:
+            raise ValidationError(f"At most {MAX_MISCONCEPTIONS_PER_SKILL} misconceptions are accepted per skill.")
+        clean_misconceptions: list[dict[str, str]] = []
+        for item in raw_misconceptions:
+            if not isinstance(item, Mapping):
+                raise ValidationError("Each misconception must be a mapping of string keys to strings.")
+            clean_misconceptions.append(
+                {
+                    _bounded_text(str(k), field="misconception key", limit=60, required=True): _bounded_text(
+                        str(v), field="misconception value", limit=1000
+                    )
+                    for k, v in item.items()
+                }
+            )
+
+        learner = self.ensure_learner()
+        now_iso = _now_iso()
+        existing = self.repo.get(models.Skill, skill_id)
+
+        if existing is not None:
+            prereqs = sorted(
+                e.prerequisite_id
+                for e in self.repo.list(models.SkillPrerequisite)
+                if e.skill_id == skill_id
+            )
+            current_sv = self.repo.get(models.SkillVersion, f"{skill_id}@{existing.current_version}")
+            content_hash = compute_content_hash(
+                {
+                    "skill_id": skill_id,
+                    "title": clean_title,
+                    "description": clean_desc,
+                    "track": clean_track,
+                    "difficulty": difficulty,
+                    "is_practical": bool(is_practical),
+                    "objectives": [o.value for o in parsed_objectives],
+                    "prerequisite_ids": prereqs,
+                    "sources": clean_sources,
+                    "misconceptions": clean_misconceptions,
+                }
+            )
+            unchanged = (
+                current_sv is not None
+                and existing.title == clean_title
+                and existing.description == clean_desc
+                and existing.track == clean_track
+                and existing.difficulty == difficulty
+                and existing.is_practical == bool(is_practical)
+                and current_sv.objectives == parsed_objectives
+                and current_sv.sources == clean_sources
+                and current_sv.misconceptions == clean_misconceptions
+            )
+            if unchanged:
+                assert current_sv is not None
+                return {
+                    "skill": existing.model_dump(mode="json"),
+                    "skill_version": current_sv.model_dump(mode="json"),
+                    "created": False,
+                    "version_bumped": False,
+                }
+
+            next_version = existing.current_version + 1
+            updated_skill = existing.model_copy(
+                update={
+                    "title": clean_title,
+                    "description": clean_desc,
+                    "track": clean_track,
+                    "difficulty": difficulty,
+                    "is_practical": bool(is_practical),
+                    "current_version": next_version,
+                    "author": agent_client,
+                    "updated_at": now_iso,
+                }
+            )
+            new_sv = models.SkillVersion(
+                skill_version_id=f"{skill_id}@{next_version}",
+                skill_id=skill_id,
+                version=next_version,
+                objectives=parsed_objectives,
+                prerequisite_ids=prereqs,
+                sources=clean_sources,
+                misconceptions=clean_misconceptions,
+                content_hash=content_hash,
+            )
+            with self.db.transaction() as conn:
+                _upsert(conn, updated_skill)
+                _upsert(conn, new_sv)
+            self.store.append(
+                DomainEvent(
+                    event_type=EventType.SKILL_AUTHORED,
+                    learner_id=learner.learner_id,
+                    payload={
+                        "skill_id": skill_id,
+                        "version": next_version,
+                        "action": "updated",
+                        "title": clean_title,
+                        "track": clean_track,
+                        **_agent_tag(agent_client),
+                    },
+                    occurred_at=now_iso,
+                    idempotency_key=f"skill-authored:{skill_id}@{next_version}",
+                )
+            )
+            return {
+                "skill": updated_skill.model_dump(mode="json"),
+                "skill_version": new_sv.model_dump(mode="json"),
+                "created": False,
+                "version_bumped": True,
+            }
+
+        content_hash = compute_content_hash(
+            {
+                "skill_id": skill_id,
+                "title": clean_title,
+                "description": clean_desc,
+                "track": clean_track,
+                "difficulty": difficulty,
+                "is_practical": bool(is_practical),
+                "objectives": [o.value for o in parsed_objectives],
+                "prerequisite_ids": [],
+                "sources": clean_sources,
+                "misconceptions": clean_misconceptions,
+            }
+        )
+        new_skill = models.Skill(
+            skill_id=skill_id,
+            pack_id="",
+            title=clean_title,
+            description=clean_desc,
+            track=clean_track,
+            current_version=1,
+            is_practical=bool(is_practical),
+            difficulty=difficulty,
+            origin=ContentOrigin.AGENT,
+            author=agent_client,
+            created_at=now_iso,
+            updated_at=now_iso,
+        )
+        new_sv = models.SkillVersion(
+            skill_version_id=f"{skill_id}@1",
+            skill_id=skill_id,
+            version=1,
+            objectives=parsed_objectives,
+            prerequisite_ids=[],
+            sources=clean_sources,
+            misconceptions=clean_misconceptions,
+            content_hash=content_hash,
+        )
+        with self.db.transaction() as conn:
+            _upsert(conn, new_skill)
+            _upsert(conn, new_sv)
+        self.store.append(
+            DomainEvent(
+                event_type=EventType.SKILL_AUTHORED,
+                learner_id=learner.learner_id,
+                payload={
+                    "skill_id": skill_id,
+                    "version": 1,
+                    "action": "created",
+                    "title": clean_title,
+                    "track": clean_track,
+                    **_agent_tag(agent_client),
+                },
+                occurred_at=now_iso,
+                idempotency_key=f"skill-authored:{skill_id}@1",
+            )
+        )
+        return {
+            "skill": new_skill.model_dump(mode="json"),
+            "skill_version": new_sv.model_dump(mode="json"),
+            "created": True,
+            "version_bumped": True,
+        }
+
+    def add_prerequisite(
+        self,
+        *,
+        agent_client: str,
+        skill_id: str,
+        prerequisite_id: str,
+    ) -> dict[str, Any]:
+        """Add a directed prerequisite edge (prerequisite_id -> skill_id), rejecting cycles/self/unknowns."""
+        agent_client = _require_agent_client(agent_client)
+        skill = self.repo.get(models.Skill, skill_id)
+        if skill is None:
+            raise NotFoundError(f"Unknown skill '{skill_id}'.")
+        prereq = self.repo.get(models.Skill, prerequisite_id)
+        if prereq is None:
+            raise NotFoundError(f"Unknown prerequisite skill '{prerequisite_id}'.")
+
+        existing_edges = [
+            (e.skill_id, e.prerequisite_id) for e in self.repo.list(models.SkillPrerequisite)
+        ]
+        if (skill_id, prerequisite_id) in existing_edges:
+            current_prereqs = sorted(p for s, p in existing_edges if s == skill_id)
+            return {
+                "skill_id": skill_id,
+                "prerequisite_id": prerequisite_id,
+                "added": False,
+                "skill_version": skill.current_version,
+                "prerequisite_ids": current_prereqs,
+            }
+
+        all_skill_ids = {s.skill_id for s in self.repo.list(models.Skill)}
+        validate_prerequisite_edge(all_skill_ids, existing_edges, skill_id, prerequisite_id)
+
+        learner = self.ensure_learner()
+        now_iso = _now_iso()
+        current_sv = self.repo.get(models.SkillVersion, f"{skill_id}@{skill.current_version}")
+        updated_prereqs = sorted({*(p for s, p in existing_edges if s == skill_id), prerequisite_id})
+        next_version = skill.current_version + 1
+        updated_skill = skill.model_copy(
+            update={"current_version": next_version, "author": agent_client, "updated_at": now_iso}
+        )
+        new_sv = models.SkillVersion(
+            skill_version_id=f"{skill_id}@{next_version}",
+            skill_id=skill_id,
+            version=next_version,
+            objectives=current_sv.objectives if current_sv else [ObjectiveKind.CONCEPTUAL],
+            prerequisite_ids=updated_prereqs,
+            sources=current_sv.sources if current_sv else [],
+            misconceptions=current_sv.misconceptions if current_sv else [],
+            content_hash=compute_content_hash(
+                {
+                    "skill_id": skill_id,
+                    "version": next_version,
+                    "prerequisite_ids": updated_prereqs,
+                }
+            ),
+        )
+        edge_row = models.SkillPrerequisite(
+            skill_id=skill_id,
+            prerequisite_id=prerequisite_id,
+            author=agent_client,
+            created_at=now_iso,
+        )
+        with self.db.transaction() as conn:
+            _upsert(conn, edge_row)
+            _upsert(conn, updated_skill)
+            _upsert(conn, new_sv)
+
+        self.store.append(
+            DomainEvent(
+                event_type=EventType.PREREQUISITE_UPDATED,
+                learner_id=learner.learner_id,
+                payload={
+                    "skill_id": skill_id,
+                    "prerequisite_id": prerequisite_id,
+                    "action": "added",
+                    "skill_version": next_version,
+                    **_agent_tag(agent_client),
+                },
+                occurred_at=now_iso,
+                idempotency_key=f"prereq-add:{skill_id}:{prerequisite_id}:{next_version}",
+            )
+        )
+        return {
+            "skill_id": skill_id,
+            "prerequisite_id": prerequisite_id,
+            "added": True,
+            "skill_version": next_version,
+            "prerequisite_ids": updated_prereqs,
+        }
+
+    def remove_prerequisite(
+        self,
+        *,
+        agent_client: str,
+        skill_id: str,
+        prerequisite_id: str,
+    ) -> dict[str, Any]:
+        """Remove a directed prerequisite edge cleanly and bump the skill version."""
+        agent_client = _require_agent_client(agent_client)
+        skill = self.repo.get(models.Skill, skill_id)
+        if skill is None:
+            raise NotFoundError(f"Unknown skill '{skill_id}'.")
+        if self.repo.get(models.Skill, prerequisite_id) is None:
+            raise NotFoundError(f"Unknown prerequisite skill '{prerequisite_id}'.")
+
+        existing = self.repo.get(models.SkillPrerequisite, skill_id, prerequisite_id)
+        current_prereqs = sorted(
+            e.prerequisite_id
+            for e in self.repo.list(models.SkillPrerequisite)
+            if e.skill_id == skill_id
+        )
+        if existing is None:
+            return {
+                "skill_id": skill_id,
+                "prerequisite_id": prerequisite_id,
+                "removed": False,
+                "skill_version": skill.current_version,
+                "prerequisite_ids": current_prereqs,
+            }
+
+        learner = self.ensure_learner()
+        now_iso = _now_iso()
+        updated_prereqs = [p for p in current_prereqs if p != prerequisite_id]
+        current_sv = self.repo.get(models.SkillVersion, f"{skill_id}@{skill.current_version}")
+        next_version = skill.current_version + 1
+        updated_skill = skill.model_copy(
+            update={"current_version": next_version, "author": agent_client, "updated_at": now_iso}
+        )
+        new_sv = models.SkillVersion(
+            skill_version_id=f"{skill_id}@{next_version}",
+            skill_id=skill_id,
+            version=next_version,
+            objectives=current_sv.objectives if current_sv else [ObjectiveKind.CONCEPTUAL],
+            prerequisite_ids=updated_prereqs,
+            sources=current_sv.sources if current_sv else [],
+            misconceptions=current_sv.misconceptions if current_sv else [],
+            content_hash=compute_content_hash(
+                {
+                    "skill_id": skill_id,
+                    "version": next_version,
+                    "prerequisite_ids": updated_prereqs,
+                }
+            ),
+        )
+        with self.db.transaction() as conn:
+            conn.execute(
+                "DELETE FROM skill_prerequisites WHERE skill_id = ? AND prerequisite_id = ?",
+                (skill_id, prerequisite_id),
+            )
+            _upsert(conn, updated_skill)
+            _upsert(conn, new_sv)
+
+        self.store.append(
+            DomainEvent(
+                event_type=EventType.PREREQUISITE_UPDATED,
+                learner_id=learner.learner_id,
+                payload={
+                    "skill_id": skill_id,
+                    "prerequisite_id": prerequisite_id,
+                    "action": "removed",
+                    "skill_version": next_version,
+                    **_agent_tag(agent_client),
+                },
+                occurred_at=now_iso,
+                idempotency_key=f"prereq-remove:{skill_id}:{prerequisite_id}:{next_version}",
+            )
+        )
+        return {
+            "skill_id": skill_id,
+            "prerequisite_id": prerequisite_id,
+            "removed": True,
+            "skill_version": next_version,
+            "prerequisite_ids": updated_prereqs,
+        }
+
+    def create_exercise(
+        self,
+        *,
+        agent_client: str,
+        skill_id: str,
+        exercise_id: str,
+        kind: str | ExerciseKind,
+        prompt: str,
+        prompt_vi: str | None = None,
+        difficulty: int = 2,
+        expected_minutes: int = 15,
+        runner: str = "manual",
+        starter_files: Mapping[str, str] | None = None,
+        starter_code: str | None = None,
+        file_allowlist: list[str] | None = None,
+        public_tests: list[dict[str, Any]] | None = None,
+        hidden_tests: list[dict[str, Any]] | None = None,
+        reference_solution: Mapping[str, str] | None = None,
+        negative_solution: Mapping[str, str] | None = None,
+        hints: Mapping[str, str] | None = None,
+        rubric_criteria: list[str | Mapping[str, Any]] | None = None,
+        simulation_label: str | None = None,
+        limits: Mapping[str, int] | None = None,
+    ) -> dict[str, Any]:
+        """Author and quarantine-validate an exercise for a skill. Tests freeze by hash; updates create a new version."""
+        agent_client = _require_agent_client(agent_client)
+        exercise_id = _validate_slug(exercise_id, field="exercise_id")
+        skill = self.repo.get(models.Skill, skill_id)
+        if skill is None:
+            raise NotFoundError(f"Unknown skill '{skill_id}'.")
+
+        try:
+            kind_enum = kind if isinstance(kind, ExerciseKind) else ExerciseKind(kind)
+        except ValueError as exc:
+            raise ValidationError(f"Unsupported exercise kind '{kind}'.") from exc
+
+        clean_prompt = _bounded_text(prompt, field="prompt", limit=MAX_EXERCISE_PROMPT_CHARS, required=True)
+        clean_prompt_vi = (
+            _bounded_text(prompt_vi, field="prompt_vi", limit=MAX_EXERCISE_PROMPT_CHARS)
+            if prompt_vi is not None
+            else None
+        )
+        if not isinstance(difficulty, int) or isinstance(difficulty, bool) or not 1 <= difficulty <= 5:
+            raise ValidationError("difficulty must be an integer between 1 and 5.")
+        if (
+            not isinstance(expected_minutes, int)
+            or isinstance(expected_minutes, bool)
+            or not 1 <= expected_minutes <= 240
+        ):
+            raise ValidationError("expected_minutes must be an integer between 1 and 240.")
+
+        clean_runner = _bounded_text(runner, field="runner", limit=40, required=True)
+
+        clean_starter_files = (
+            _validate_files_map(starter_files, field="starter_files", require_relative=True)
+            if starter_files is not None
+            else {}
+        )
+        clean_ref_solution = (
+            _validate_files_map(reference_solution, field="reference_solution", require_relative=True)
+            if reference_solution is not None
+            else None
+        )
+        clean_neg_solution = (
+            _validate_files_map(negative_solution, field="negative_solution", require_relative=True)
+            if negative_solution is not None
+            else None
+        )
+
+        if file_allowlist is not None:
+            clean_allowlist = [str(validate_relative_path(p)) for p in file_allowlist]
+        elif clean_starter_files:
+            clean_allowlist = sorted(clean_starter_files.keys())
+        elif clean_ref_solution:
+            clean_allowlist = sorted(clean_ref_solution.keys())
+        else:
+            clean_allowlist = []
+
+        if starter_code is not None:
+            clean_starter_code: str | None = _bounded_text(
+                starter_code, field="starter_code", limit=MAX_SUBMISSION_BYTES
+            )
+            if not clean_starter_files and clean_allowlist:
+                clean_starter_files = {clean_allowlist[0]: clean_starter_code}
+        elif clean_starter_files:
+            entry = clean_allowlist[0] if clean_allowlist and clean_allowlist[0] in clean_starter_files else sorted(clean_starter_files)[0]
+            clean_starter_code = clean_starter_files[entry]
+        else:
+            clean_starter_code = None
+
+        raw_public = list(public_tests or [])
+        raw_hidden = list(hidden_tests or [])
+        if len(raw_public) + len(raw_hidden) > MAX_TEST_CASES:
+            raise ValidationError(f"At most {MAX_TEST_CASES} total test cases are allowed.")
+        for label, suite in (("public_tests", raw_public), ("hidden_tests", raw_hidden)):
+            for item in suite:
+                if not isinstance(item, dict):
+                    raise ValidationError(
+                        f"Every entry in {label} must be an inline test object (file path references are rejected)."
+                    )
+
+        clean_hints: dict[str, str] = {}
+        valid_hint_keys = {HintLevel.H1.value, HintLevel.H2.value, HintLevel.H3.value, HintLevel.H4.value}
+        for key, text in (hints or {}).items():
+            if key not in valid_hint_keys:
+                raise ValidationError(f"Hint key '{key}' must be one of {sorted(valid_hint_keys)}.")
+            clean_hints[key] = _bounded_text(text, field=f"hints[{key}]", limit=MAX_EXERCISE_PROMPT_CHARS, required=True)
+
+        criteria_items: list[dict[str, Any]] = []
+        raw_criteria = list(rubric_criteria or [])
+        if len(raw_criteria) > MAX_PROPOSAL_CRITERIA:
+            raise ValidationError(f"At most {MAX_PROPOSAL_CRITERIA} rubric criteria are accepted.")
+        for idx, raw_crit in enumerate(raw_criteria, start=1):
+            if isinstance(raw_crit, str):
+                criteria_items.append(
+                    {
+                        "id": f"c{idx}",
+                        "text": _bounded_text(raw_crit, field="rubric_criteria", limit=500, required=True),
+                        "mandatory": True,
+                    }
+                )
+            elif isinstance(raw_crit, Mapping):
+                cid = _bounded_text(str(raw_crit.get("id") or f"c{idx}"), field="criterion id", limit=80, required=True)
+                ctext = _bounded_text(str(raw_crit.get("text") or ""), field="criterion text", limit=500, required=True)
+                criteria_items.append({"id": cid, "text": ctext, "mandatory": bool(raw_crit.get("mandatory", True))})
+            else:
+                raise ValidationError("Each rubric criterion must be a string or {id, text, mandatory?} object.")
+        rubric = {"version": "1", "criteria": criteria_items}
+
+        clean_limits: dict[str, int] = {}
+        max_caps = {
+            "wall_seconds": max(self.config.runner.wall_seconds, self.config.runner.rust_wall_seconds),
+            "memory_mib": max(self.config.runner.memory_mib, self.config.runner.rust_memory_mib),
+            "pids_limit": self.config.runner.pids_limit,
+            "max_output_kib": self.config.runner.max_output_kib,
+        }
+        for k, v in (limits or {}).items():
+            if k not in max_caps:
+                raise ValidationError(f"Unsupported runner limit '{k}'. Allowed: {sorted(max_caps)}.")
+            if not isinstance(v, int) or isinstance(v, bool) or v < 1 or v > max_caps[k]:
+                raise ValidationError(f"Limit '{k}' must be an integer in 1..{max_caps[k]}.")
+            clean_limits[k] = v
+
+        # Resolve trusted template and derive verification_kind authoritatively inside FORGE.
+        probe = models.ExerciseVersion(
+            exercise_version_id=f"{exercise_id}@probe",
+            exercise_id=exercise_id,
+            skill_id=skill_id,
+            skill_version=skill.current_version,
+            version=1,
+            kind=kind_enum,
+            difficulty=difficulty,
+            expected_minutes=expected_minutes,
+            runner=clean_runner,
+            verification_kind=VerificationKind.RUBRIC_ONLY,
+            prompt=clean_prompt,
+            fixture_hash="",
+            test_hash="",
+            rubric_hash="",
+        )
+        template = resolve_trusted_template(probe)
+        verification_kind = _TEMPLATE_VERIFICATION_KIND[template]
+        clean_sim_label = (
+            _bounded_text(simulation_label, field="simulation_label", limit=200)
+            if simulation_label is not None
+            else None
+        )
+        if verification_kind == VerificationKind.SIMULATED_ENVIRONMENT and not clean_sim_label:
+            raise ValidationError(f"Simulated runner '{clean_runner}' requires a non-empty simulation_label.")
+
+        fixture_hash = compute_content_hash(
+            {
+                "starter_code": clean_starter_code,
+                "starter_files": clean_starter_files,
+                "file_allowlist": clean_allowlist,
+                "entry_command_template": template,
+                "limits": clean_limits,
+            }
+        )
+        test_hash = compute_content_hash([raw_public, raw_hidden])
+        rubric_hash = compute_content_hash(rubric)
+
+        existing_versions = sorted(
+            (ex for ex in self.repo.list(models.ExerciseVersion) if ex.exercise_id == exercise_id),
+            key=lambda item: item.version,
+        )
+        superseded_version_id: str | None = None
+        if existing_versions:
+            latest = existing_versions[-1]
+            if (
+                latest.skill_id == skill_id
+                and latest.kind == kind_enum
+                and latest.prompt == clean_prompt
+                and latest.runner == clean_runner
+                and latest.fixture_hash == fixture_hash
+                and latest.test_hash == test_hash
+                and latest.rubric_hash == rubric_hash
+            ):
+                return {
+                    **_public_exercise_dict(latest),
+                    "created": False,
+                    "superseded_version_id": None,
+                    "quarantine_checks": ["unchanged_existing_version"],
+                }
+            next_version = latest.version + 1
+            superseded_version_id = latest.exercise_version_id
+        else:
+            next_version = 1
+
+        now_iso = _now_iso()
+        candidate = models.ExerciseVersion(
+            exercise_version_id=f"{exercise_id}@{next_version}",
+            exercise_id=exercise_id,
+            skill_id=skill_id,
+            skill_version=skill.current_version,
+            version=next_version,
+            kind=kind_enum,
+            difficulty=difficulty,
+            expected_minutes=expected_minutes,
+            runner=clean_runner,
+            verification_kind=verification_kind,
+            simulation_label=clean_sim_label,
+            prompt=clean_prompt,
+            prompt_vi=clean_prompt_vi,
+            starter_code=clean_starter_code,
+            hints=clean_hints,
+            rubric=rubric,
+            fixture_hash=fixture_hash,
+            test_hash=test_hash,
+            rubric_hash=rubric_hash,
+            quarantine_status="quarantined",
+            is_diagnostic=(kind_enum == ExerciseKind.DIAGNOSTIC),
+            is_transfer=(kind_enum == ExerciseKind.TRANSFER),
+            is_recall=(kind_enum == ExerciseKind.RECALL),
+            origin=ContentOrigin.AGENT,
+            author=agent_client,
+            file_allowlist=clean_allowlist,
+            entry_command_template=template,
+            limits=clean_limits,
+            starter_files=clean_starter_files,
+            public_tests=raw_public,
+            protected_tests=raw_hidden,
+            reference_solution=clean_ref_solution,
+            created_at=now_iso,
+        )
+
+        report = validate_exercise_quarantine(
+            candidate,
+            None,
+            self.controller,
+            config=self.config.runner,
+            solution_files=clean_ref_solution,
+            negative_solution_files=clean_neg_solution,
+        )
+        validated = candidate.model_copy(update={"quarantine_status": "validated"})
+        self.repo.upsert(validated)
+
+        learner = self.ensure_learner()
+        self.store.append(
+            DomainEvent(
+                event_type=EventType.EXERCISE_AUTHORED,
+                learner_id=learner.learner_id,
+                payload={
+                    "exercise_version_id": validated.exercise_version_id,
+                    "exercise_id": validated.exercise_id,
+                    "version": validated.version,
+                    "skill_id": skill_id,
+                    "kind": kind_enum.value,
+                    "runner": template,
+                    "test_hash": test_hash,
+                    "superseded_version_id": superseded_version_id,
+                    **_agent_tag(agent_client),
+                },
+                occurred_at=now_iso,
+                idempotency_key=f"exercise-authored:{validated.exercise_version_id}",
+            )
+        )
+        return {
+            **_public_exercise_dict(validated),
+            "created": True,
+            "superseded_version_id": superseded_version_id,
+            "quarantine_checks": report.checks,
+        }
+
+    def set_learning_objectives(
+        self,
+        *,
+        agent_client: str,
+        objectives: list[Mapping[str, Any]],
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Set structured learning objectives (goal -> skill_ids) on the learner profile or active session."""
+        agent_client = _require_agent_client(agent_client)
+        if not isinstance(objectives, list) or len(objectives) > MAX_OBJECTIVES:
+            raise ValidationError(f"objectives must be a list of at most {MAX_OBJECTIVES} entries.")
+
+        known_skills = {s.skill_id for s in self.repo.list(models.Skill)}
+        now_iso = _now_iso()
+        parsed: list[LearningObjective] = []
+        all_skill_ids: list[str] = []
+        for raw in objectives:
+            if not isinstance(raw, Mapping):
+                raise ValidationError("Each objective must be an object with 'goal' and 'skill_ids'.")
+            goal = _bounded_text(str(raw.get("goal", "")), field="goal", limit=500, required=True)
+            raw_sids = raw.get("skill_ids")
+            if not isinstance(raw_sids, list) or not raw_sids:
+                raise ValidationError("Each objective requires a non-empty list of skill_ids.")
+            deduped: list[str] = []
+            for sid in raw_sids:
+                if not isinstance(sid, str) or sid not in known_skills:
+                    raise NotFoundError(f"Unknown skill '{sid}' in learning objectives.")
+                if sid not in deduped:
+                    deduped.append(sid)
+                if sid not in all_skill_ids:
+                    all_skill_ids.append(sid)
+            parsed.append(
+                LearningObjective(
+                    goal=goal,
+                    skill_ids=deduped,
+                    author=agent_client,
+                    updated_at=now_iso,
+                )
+            )
+
+        learner = self.ensure_learner()
+        if session_id is not None:
+            session = self._require_open_session(session_id)
+            updated_session = session.model_copy(
+                update={
+                    "learning_objectives": parsed,
+                    "agent_client": agent_client,
+                    "updated_at": now_iso,
+                }
+            )
+            self.repo.upsert(updated_session)
+            scope = "session"
+        else:
+            updated_learner = learner.model_copy(update={"learning_objectives": parsed})
+            self.repo.upsert(updated_learner)
+            scope = "learner"
+
+        self.store.append(
+            DomainEvent(
+                event_type=EventType.OBJECTIVES_UPDATED,
+                learner_id=learner.learner_id,
+                payload={
+                    "scope": scope,
+                    "session_id": session_id,
+                    "count": len(parsed),
+                    "skill_ids": all_skill_ids,
+                    **_agent_tag(agent_client),
+                },
+                occurred_at=now_iso,
+                idempotency_key=f"objectives:{scope}:{session_id or learner.learner_id}:{uuid.uuid4().hex[:12]}",
+            )
+        )
+        return {
+            "scope": scope,
+            "session_id": session_id,
+            "learning_objectives": [obj.model_dump(mode="json") for obj in parsed],
+        }
+
+    def purge_preloaded_content(self, *, dry_run: bool = True) -> dict[str, Any]:
+        """Safely purge untouched preloaded pack skills/exercises while preserving all rows with learner history."""
+        with self.db.connection() as conn:
+            preloaded_skills = {
+                row["skill_id"]
+                for row in conn.execute(
+                    "SELECT skill_id FROM skills WHERE origin = 'legacy_pack'"
+                )
+            }
+            preloaded_exercises = {
+                row["exercise_version_id"]: row["skill_id"]
+                for row in conn.execute(
+                    "SELECT exercise_version_id, skill_id FROM exercise_versions WHERE origin = 'legacy_pack'"
+                )
+            }
+
+            kept_skills: set[str] = set()
+            kept_exercises: set[str] = set()
+
+            # 1. Attempts (and grades joined to attempts)
+            for row in conn.execute("SELECT DISTINCT skill_id, exercise_version_id FROM attempts"):
+                kept_skills.add(row["skill_id"])
+                kept_exercises.add(row["exercise_version_id"])
+            for row in conn.execute(
+                """SELECT DISTINCT a.skill_id, a.exercise_version_id
+                   FROM grades g JOIN attempts a ON a.attempt_id = g.attempt_id"""
+            ):
+                kept_skills.add(row["skill_id"])
+                kept_exercises.add(row["exercise_version_id"])
+
+            # 2. Reviews, project mappings, and mastery views
+            for row in conn.execute("SELECT DISTINCT skill_id FROM reviews"):
+                kept_skills.add(row["skill_id"])
+            for row in conn.execute("SELECT DISTINCT skill_id FROM project_skills"):
+                kept_skills.add(row["skill_id"])
+            for row in conn.execute("SELECT DISTINCT skill_id FROM mastery_views"):
+                kept_skills.add(row["skill_id"])
+
+            # 3. Learning events (excluding ContentPurged audit records so repeated runs stay idempotent)
+            for row in conn.execute(
+                "SELECT payload FROM learning_events WHERE event_type != ?",
+                (EventType.CONTENT_PURGED.value,),
+            ):
+                payload = json.loads(row["payload"])
+                if isinstance(payload.get("skill_id"), str):
+                    kept_skills.add(payload["skill_id"])
+                if isinstance(payload.get("exercise_version_id"), str):
+                    kept_exercises.add(payload["exercise_version_id"])
+
+            # 4. Never cascade-delete a preloaded skill that still owns an agent-authored exercise
+            for row in conn.execute(
+                "SELECT DISTINCT skill_id FROM exercise_versions WHERE origin = 'agent'"
+            ):
+                kept_skills.add(row["skill_id"])
+
+            # 5. Any kept exercise requires keeping its parent skill
+            for evid in list(kept_exercises):
+                parent_skill = preloaded_exercises.get(evid)
+                if parent_skill is not None:
+                    kept_skills.add(parent_skill)
+
+            kept_preloaded_skills = sorted(preloaded_skills & kept_skills)
+            delete_skills = sorted(preloaded_skills - kept_skills)
+            kept_preloaded_exercises = sorted(set(preloaded_exercises) & kept_exercises)
+            # Untouched exercises include both ones on deleted skills and untouched ones on kept skills.
+            delete_exercises = sorted(set(preloaded_exercises) - kept_exercises)
+
+            # Orphaned pack_doc sources not referenced by any kept skill_version
+            kept_source_ids: set[str] = set()
+            all_remaining_skills = {
+                row["skill_id"]
+                for row in conn.execute("SELECT skill_id FROM skills WHERE origin != 'legacy_pack'")
+            } | set(kept_preloaded_skills)
+            if all_remaining_skills:
+                placeholders = ", ".join("?" for _ in all_remaining_skills)
+                for row in conn.execute(
+                    f"SELECT sources FROM skill_versions WHERE skill_id IN ({placeholders})",
+                    tuple(sorted(all_remaining_skills)),
+                ):
+                    for origin in json.loads(row["sources"]):
+                        if isinstance(origin, str):
+                            kept_source_ids.add(origin)
+
+            pack_sources = [
+                row["source_id"]
+                for row in conn.execute(
+                    "SELECT source_id FROM sources WHERE project_id IS NULL AND source_kind = 'pack_doc'"
+                )
+            ]
+            delete_sources = sorted(sid for sid in pack_sources if sid not in kept_source_ids)
+
+        result: dict[str, Any] = {
+            "dry_run": dry_run,
+            "backup_path": None,
+            "would_delete" if dry_run else "deleted": {
+                "skills": len(delete_skills),
+                "exercises": len(delete_exercises),
+                "sources": len(delete_sources),
+            },
+            "kept_legacy_pack": {
+                "skills": len(kept_preloaded_skills),
+                "exercises": len(kept_preloaded_exercises),
+            },
+            "delete_skill_ids": delete_skills,
+            "kept_skill_ids": kept_preloaded_skills,
+            "delete_exercise_version_ids": delete_exercises,
+            "kept_exercise_version_ids": kept_preloaded_exercises,
+        }
+        if dry_run:
+            return result
+
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        backup_dest = self.forge_home / "backups" / f"pre-purge-preloaded-{stamp}-{uuid.uuid4().hex[:6]}.db"
+        backup_info = self.backup_data(backup_dest)
+        result["backup_path"] = backup_info["backup_path"]
+
+        with self.db.transaction() as conn:
+            # Re-mark kept preloaded items explicitly as legacy_pack.
+            for sid in kept_preloaded_skills:
+                conn.execute("UPDATE skills SET origin = 'legacy_pack' WHERE skill_id = ?", (sid,))
+            for evid in kept_preloaded_exercises:
+                conn.execute(
+                    "UPDATE exercise_versions SET origin = 'legacy_pack' WHERE exercise_version_id = ?",
+                    (evid,),
+                )
+
+            # Delete untouched preloaded exercises first, then untouched preloaded skills (cascades skill_versions & edges).
+            for start in range(0, len(delete_exercises), 500):
+                batch = delete_exercises[start : start + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                conn.execute(
+                    f"DELETE FROM exercise_versions WHERE exercise_version_id IN ({placeholders})",
+                    batch,
+                )
+            for start in range(0, len(delete_skills), 500):
+                batch = delete_skills[start : start + 500]
+                placeholders = ", ".join("?" for _ in batch)
+                conn.execute(f"DELETE FROM skills WHERE skill_id IN ({placeholders})", batch)
+            if delete_sources:
+                for start in range(0, len(delete_sources), 500):
+                    batch = delete_sources[start : start + 500]
+                    placeholders = ", ".join("?" for _ in batch)
+                    conn.execute(f"DELETE FROM source_chunks WHERE source_id IN ({placeholders})", batch)
+                    conn.execute(f"DELETE FROM sources WHERE source_id IN ({placeholders})", batch)
+                conn.execute("INSERT INTO source_chunks_fts(source_chunks_fts) VALUES ('rebuild')")
+
+        learner = self.get_active_learner()
+        if learner is not None and (delete_skills or delete_exercises or delete_sources):
+            self.store.append(
+                DomainEvent(
+                    event_type=EventType.CONTENT_PURGED,
+                    learner_id=learner.learner_id,
+                    payload={
+                        "deleted_skills": len(delete_skills),
+                        "deleted_exercises": len(delete_exercises),
+                        "deleted_sources": len(delete_sources),
+                        "kept_skills": len(kept_preloaded_skills),
+                        "kept_exercises": len(kept_preloaded_exercises),
+                        "backup_path": result["backup_path"],
+                    },
+                    occurred_at=_now_iso(),
+                    idempotency_key=f"content-purged:{stamp}:{uuid.uuid4().hex[:8]}",
+                )
+            )
+
+        return result
 
     # ------------------------------------------------------------------
     # Project Laboratory
@@ -991,16 +1953,31 @@ class ForgeService:
         agent_client: str | None = None,
     ) -> dict[str, Any]:
         agent_client = validate_agent_client(agent_client)
+        clean_alias = (
+            _bounded_text(alias, field="alias", limit=MAX_ALIAS_CHARS, required=True)
+            if alias is not None
+            else None
+        )
+        clean_ticket = (
+            _bounded_text(ticket_text, field="ticket_text", limit=MAX_TICKET_CHARS)
+            if ticket_text is not None
+            else None
+        )
         learner = self.ensure_learner()
-        bundle = import_project_snapshot(Path(path), root_alias=alias, config=self.config)
+        bundle = import_project_snapshot(Path(path), root_alias=clean_alias, config=self.config)
         return self._persist_snapshot_bundle(
-            bundle, learner=learner, ticket_text=ticket_text, agent_client=agent_client
+            bundle, learner=learner, ticket_text=clean_ticket, agent_client=agent_client
         )
 
     def refresh_project(
         self, project_id: str, ticket_text: str | None = None, agent_client: str | None = None
     ) -> dict[str, Any]:
         agent_client = validate_agent_client(agent_client)
+        clean_ticket = (
+            _bounded_text(ticket_text, field="ticket_text", limit=MAX_TICKET_CHARS)
+            if ticket_text is not None
+            else None
+        )
         learner = self.ensure_learner()
         project = self.repo.get(models.Project, project_id)
         if project is None:
@@ -1012,7 +1989,7 @@ class ForgeService:
             config=self.config,
         )
         return self._persist_snapshot_bundle(
-            bundle, learner=learner, ticket_text=ticket_text, agent_client=agent_client
+            bundle, learner=learner, ticket_text=clean_ticket, agent_client=agent_client
         )
 
     def get_project(self, project_id: str) -> dict[str, Any]:
@@ -1042,6 +2019,7 @@ class ForgeService:
         if snapshot is not None and Path(project.root_path).is_dir():
             stale = detect_stale_snapshot(Path(project.root_path), snapshot, config=self.config)
 
+        curriculum = self.curriculum
         return {
             "project": project.model_dump(mode="json"),
             "snapshot": snapshot.model_dump(mode="json") if snapshot else None,
@@ -1050,8 +2028,8 @@ class ForgeService:
             "project_skills": [
                 {
                     **ps.model_dump(mode="json"),
-                    "skill_title": self.curriculum.skills[ps.skill_id].title
-                    if ps.skill_id in self.curriculum.skills
+                    "skill_title": curriculum.skills[ps.skill_id].title
+                    if ps.skill_id in curriculum.skills
                     else ps.skill_id,
                 }
                 for ps in project_skills
@@ -1098,20 +2076,42 @@ class ForgeService:
             raise NotFoundError(f"Unknown project '{project_id}'.")
         if not project.latest_snapshot_id:
             raise ValidationError(f"Project '{project_id}' has no snapshot; refresh project first.")
-        if not question.strip() or not chosen_option.strip() or not learner_rationale.strip():
-            raise ValidationError("Decision question, chosen_option, and learner_rationale are required.")
+        clean_question = _bounded_text(question, field="question", limit=MAX_DECISION_TEXT_CHARS, required=True)
+        clean_option = _bounded_text(chosen_option, field="chosen_option", limit=MAX_DECISION_TEXT_CHARS, required=True)
+        clean_rationale = _bounded_text(
+            learner_rationale, field="learner_rationale", limit=MAX_DECISION_RATIONALE_CHARS, required=True
+        )
+        clean_ticket = (
+            _bounded_text(ticket_id, field="ticket_id", limit=200) if ticket_id is not None else None
+        )
+        raw_alts = list(alternatives or [])
+        if len(raw_alts) > MAX_DECISION_ALTERNATIVES:
+            raise ValidationError(f"At most {MAX_DECISION_ALTERNATIVES} decision alternatives are accepted.")
+        clean_alts = [
+            _bounded_text(a, field="alternative", limit=1000)
+            for a in raw_alts
+            if isinstance(a, str) and a.strip()
+        ]
+        raw_links = list(verification_links or [])
+        if len(raw_links) > MAX_DECISION_LINKS:
+            raise ValidationError(f"At most {MAX_DECISION_LINKS} verification links are accepted.")
+        clean_links = [
+            _bounded_text(v, field="verification_link", limit=500)
+            for v in raw_links
+            if isinstance(v, str) and v.strip()
+        ]
 
         decision = models.Decision(
             decision_id=f"dec-{uuid.uuid4().hex[:12]}",
             learner_id=learner.learner_id,
             project_id=project_id,
             snapshot_id=project.latest_snapshot_id,
-            ticket_id=ticket_id,
-            question=question.strip(),
-            chosen_option=chosen_option.strip(),
-            alternatives=[a.strip() for a in (alternatives or []) if a.strip()],
-            learner_rationale=learner_rationale.strip(),
-            verification_links=[v.strip() for v in (verification_links or []) if v.strip()],
+            ticket_id=clean_ticket,
+            question=clean_question,
+            chosen_option=clean_option,
+            alternatives=clean_alts,
+            learner_rationale=clean_rationale,
+            verification_links=clean_links,
             created_at=_now_iso(),
         )
         self.repo.upsert(decision)
@@ -1199,14 +2199,21 @@ class ForgeService:
         )
 
         # Ensure dynamically generated transfer_exercise satisfies DB skill_version FK.
+        curriculum = self.curriculum
         transfer_ex = pkg.transfer_exercise
         skill_id = transfer_ex.skill_id
-        if skill_id not in self.curriculum.skills and self.curriculum.topological_order:
-            skill_id = self.curriculum.topological_order[0]
-        if skill_id in self.curriculum.skills:
-            skill_ver = self.curriculum.skills[skill_id].current_version
+        if skill_id not in curriculum.skills and curriculum.topological_order:
+            skill_id = curriculum.topological_order[0]
+        if skill_id in curriculum.skills:
+            skill_ver = curriculum.skills[skill_id].current_version
             transfer_ex = transfer_ex.model_copy(
-                update={"skill_id": skill_id, "skill_version": skill_ver}
+                update={
+                    "skill_id": skill_id,
+                    "skill_version": skill_ver,
+                    "origin": ContentOrigin.AGENT if agent_client else ContentOrigin.LEGACY_PACK,
+                    "author": agent_client,
+                    "created_at": _now_iso(),
+                }
             )
             self.repo.upsert(transfer_ex)
             pkg = pkg.model_copy(update={"transfer_exercise": transfer_ex})
@@ -1239,19 +2246,20 @@ class ForgeService:
         }
         reviews = {r.skill_id: r for r in self.repo.list(models.Review) if r.learner_id == learner.learner_id}
 
+        curriculum = self.curriculum
         if topic is not None:
-            if topic not in self.curriculum.skills:
+            if topic not in curriculum.skills:
                 raise NotFoundError(f"Unknown skill topic '{topic}'.")
-            topic_skills = {topic: self.curriculum.skills[topic]}
+            topic_skills = {topic: curriculum.skills[topic]}
             topic_exercises = {
-                evid: ex for evid, ex in self.curriculum.exercises.items() if ex.skill_id == topic
+                evid: ex for evid, ex in curriculum.exercises.items() if ex.skill_id == topic
             }
             plan = self.scheduler.plan(
                 topic_skills,
                 mastery_views,
                 reviews,
                 topic_exercises,
-                skill_versions=self.curriculum.skill_versions,
+                skill_versions=curriculum.skill_versions,
                 budget_minutes=budget_minutes,
                 now_utc=now_utc,
                 timezone=tz,
@@ -1278,12 +2286,12 @@ class ForgeService:
                         if ps.snapshot_id == proj.latest_snapshot_id and ps.approval_status != "rejected":
                             project_weights[ps.skill_id] = ps.relevance
             plan = self.scheduler.plan(
-                self.curriculum.skills,
+                curriculum.skills,
                 mastery_views,
                 reviews,
-                self.curriculum.exercises,
+                curriculum.exercises,
                 project_skills=project_weights,
-                skill_versions=self.curriculum.skill_versions,
+                skill_versions=curriculum.skill_versions,
                 budget_minutes=budget_minutes,
                 now_utc=now_utc,
                 timezone=tz,
@@ -1348,6 +2356,7 @@ class ForgeService:
         return {
             "session": session.model_dump(mode="json"),
             "objectives": session.task_plan,
+            "learning_objectives": [obj.model_dump(mode="json") for obj in session.learning_objectives],
             "attempts": [a.model_dump(mode="json") for a in attempts],
             "completed_activities": [
                 {
@@ -1429,6 +2438,11 @@ class ForgeService:
         agent_client: str | None = None,
     ) -> dict[str, Any]:
         agent_client = validate_agent_client(agent_client)
+        if assessment_kind not in VALID_ASSESSMENT_KINDS:
+            raise ValidationError(
+                f"Invalid assessment_kind '{assessment_kind}'. Must be one of {sorted(VALID_ASSESSMENT_KINDS)}."
+            )
+        docs_policy = _bounded_text(docs_policy, field="docs_policy", limit=120) or "none"
         learner = self.ensure_learner()
         exercise = self._resolve_exercise(exercise_version_id)
         mode_enum = mode if isinstance(mode, AssistanceMode) else AssistanceMode(mode)
@@ -1519,6 +2533,8 @@ class ForgeService:
     def save_draft(self, attempt_id: str, draft_content: str, agent_client: str | None = None) -> dict[str, Any]:
         agent_client = validate_agent_client(agent_client)
         attempt = self._require_attempt(attempt_id)
+        if attempt.session_id is not None:
+            self._require_open_session(attempt.session_id)
         ensure_attempt_editable(attempt)
         updated = attempt.model_copy(update={"draft_content": draft_content, "updated_at": _now_iso()})
         self.repo.upsert(updated)
@@ -1540,6 +2556,8 @@ class ForgeService:
     ) -> dict[str, Any]:
         agent_client = validate_agent_client(agent_client)
         attempt = self._require_attempt(attempt_id)
+        if attempt.session_id is not None:
+            self._require_open_session(attempt.session_id)
         hint_level = level if isinstance(level, HintLevel) else HintLevel(level)
         now_iso = _now_iso()
         updated, info = apply_hint_request(
@@ -1592,6 +2610,7 @@ class ForgeService:
                         "attempt_id": attempt_id,
                         "skill_id": attempt.skill_id,
                         "exercise_version_id": attempt.exercise_version_id,
+                        **_agent_tag(agent_client),
                     },
                     occurred_at=now_iso,
                     idempotency_key=f"solution-revealed:{attempt_id}",
@@ -1634,6 +2653,9 @@ class ForgeService:
                 f"passed_tests={run_result.passed_tests}/{run_result.total_tests}; "
                 f"verification_kind={run_result.verification_kind.value}"
             )
+            test_author = run_result.test_author or exercise.author
+            if test_author:
+                observed_facts.append(f"test_author={test_author}; test_hash={exercise.test_hash}")
             if run_result.outcome in (RunOutcome.CANCELLED, RunOutcome.INFRA_ERROR):
                 return models.Grade(
                     grade_id=grade_id,
@@ -1738,14 +2760,17 @@ class ForgeService:
         else:
             full_key = f"attempt-submitted:{attempt_id}:{uuid.uuid4().hex[:12]}"
 
+        if attempt.session_id is not None:
+            self._require_open_session(attempt.session_id)
+
         now_iso = _now_iso()
-        entry_file = (
-            exercise.file_allowlist[0]
-            if isinstance(exercise, CurriculumExercise) and exercise.file_allowlist
-            else "response.md"
-        )
+        entry_file = exercise.file_allowlist[0] if exercise.file_allowlist else "response.md"
         if submission_files is not None:
-            files_map = dict(submission_files)
+            files_map = _validate_files_map(
+                submission_files,
+                field="submission_files",
+                require_relative=(resolve_trusted_template(exercise) != "manual"),
+            )
             raw_text = files_map.get(entry_file) or next(iter(files_map.values()), "")
         else:
             raw_text = (
@@ -1753,6 +2778,8 @@ class ForgeService:
                 if submission_content is not None
                 else (attempt.submission_content if attempt.submission_content is not None else attempt.draft_content)
             )
+            if len(raw_text.encode("utf-8")) > MAX_SUBMISSION_BYTES:
+                raise ValidationError(f"submission_content exceeds maximum size ({MAX_SUBMISSION_BYTES} bytes).")
             files_map = {entry_file: raw_text}
 
         if attempt.state == AttemptState.ACTIVE:
@@ -1784,6 +2811,7 @@ class ForgeService:
                     learner_id=attempt.learner_id,
                     payload={
                         "attempt_id": attempt.attempt_id,
+                        "session_id": attempt.session_id,
                         "skill_id": attempt.skill_id,
                         "exercise_version_id": attempt.exercise_version_id,
                         "submission_hash": digest,
@@ -1809,18 +2837,14 @@ class ForgeService:
         attempt = attempt.model_copy(update={"state": eval_state, "updated_at": _now_iso()})
         self.repo.upsert(attempt)
 
-        is_executable = (
-            isinstance(exercise, CurriculumExercise) and resolve_trusted_template(exercise) != "manual"
-        )
+        is_executable = resolve_trusted_template(exercise) != "manual"
         run_obj: models.Run | None = None
         if is_executable:
-            assert isinstance(exercise, CurriculumExercise)
             cancel_event = threading.Event()
             with self._runs_lock:
                 self._active_cancel_events[attempt_id] = cancel_event
             try:
                 ws = self.controller.prepare(exercise, files_map)
-                pack_dir = self.exercise_pack_dirs.get(exercise.exercise_version_id)
                 try:
                     run_obj = self.controller.run(
                         ws,
@@ -1828,7 +2852,7 @@ class ForgeService:
                         attempt_id=attempt_id,
                         config=self.config.runner,
                         cancel_event=cancel_event,
-                        pack_dir=pack_dir,
+                        pack_dir=None,
                     )
                 except ExecutionUnavailableError:
                     if not allow_manual_fallback:
@@ -1845,6 +2869,9 @@ class ForgeService:
                 with self._runs_lock:
                     self._active_cancel_events.pop(attempt_id, None)
 
+            if exercise.author is not None and run_obj.test_author is None:
+                run_obj = run_obj.model_copy(update={"test_author": exercise.author})
+
             self.repo.upsert(run_obj)
             self.store.append(
                 DomainEvent(
@@ -1853,11 +2880,16 @@ class ForgeService:
                     payload={
                         "run_id": run_obj.run_id,
                         "attempt_id": attempt_id,
+                        "session_id": attempt.session_id,
                         "skill_id": attempt.skill_id,
                         "outcome": run_obj.outcome.value,
                         "verification_kind": run_obj.verification_kind.value,
                         "passed_tests": run_obj.passed_tests,
                         "total_tests": run_obj.total_tests,
+                        "test_author": run_obj.test_author,
+                        "exercise_origin": exercise.origin.value,
+                        "test_hash": exercise.test_hash,
+                        **_agent_tag(agent_client),
                     },
                     occurred_at=run_obj.created_at,
                     idempotency_key=f"run-completed:{run_obj.run_id}",
@@ -1888,8 +2920,12 @@ class ForgeService:
                 learner_id=attempt.learner_id,
                 payload={
                     "attempt_id": attempt_id,
+                    "session_id": attempt.session_id,
                     "skill_id": attempt.skill_id,
                     "grade": grade.model_dump(mode="json"),
+                    "test_author": (run_obj.test_author if run_obj else None) or exercise.author,
+                    "exercise_origin": exercise.origin.value,
+                    **_agent_tag(agent_client),
                 },
                 occurred_at=grade.created_at,
                 idempotency_key=f"grade-accepted:{grade.grade_id}",
@@ -2114,6 +3150,11 @@ class ForgeService:
             )
         if attempt.session_id is not None:
             self._require_open_session(attempt.session_id)
+        exercise = self._resolve_exercise(attempt.exercise_version_id)
+        if resolve_trusted_template(exercise) != "manual":
+            raise StateTransitionError(
+                f"Attempt '{attempt_id}' is an executable exercise; agent proposals are only allowed for qualitative exercises."
+            )
         prior = self._latest_grade(attempt_id)
         if prior is None or not prior.provisional:
             raise StateTransitionError(
@@ -2238,6 +3279,9 @@ class ForgeService:
             rubric_hash=digest,
             quarantine_status=f"unverified:agent:{agent_client}",
             is_transfer=True,
+            origin=ContentOrigin.AGENT,
+            author=agent_client,
+            created_at=_now_iso(),
         )
         self.repo.upsert(exercise)
         return _public_exercise_dict(exercise)
@@ -2282,14 +3326,15 @@ class ForgeService:
             else []
         )
 
+        curriculum = self.curriculum
         due: list[dict[str, Any]] = []
         upcoming: list[dict[str, Any]] = []
         for rev in sorted(reviews, key=lambda r: (r.due_local_date, r.skill_id)):
-            skill = self.curriculum.skills.get(rev.skill_id)
+            skill = curriculum.skills.get(rev.skill_id)
             recall_ex = next(
                 (
                     ex
-                    for ex in self.curriculum.exercises.values()
+                    for ex in curriculum.exercises.values()
                     if ex.skill_id == rev.skill_id and (ex.is_recall or ex.kind == ExerciseKind.RECALL)
                 ),
                 None,
@@ -2314,26 +3359,43 @@ class ForgeService:
         }
 
     def list_interview_scenarios(self) -> list[dict[str, Any]]:
-        scenarios: list[dict[str, Any]] = []
-        definitions = [
-            ("architecture_walkthrough", "Architecture Walkthrough", "iv-diag-walkthrough@1"),
-            ("design_tradeoffs", "Design Trade-Offs", "iv-tradeoff-rls-vs-app@1"),
-            ("security_review", "Security & Code Review", "iv-review-pr-boundary@1"),
-            ("debugging", "Failure Modes & Debugging", "iv-debug-failure-repair@1"),
-            ("unfamiliar_code_reading", "Post-Agent Diff & Transfer Verification", "iv-transfer-post-agent-bug@1"),
-            ("fundamentals", "Fundamentals & Evidence Rigor", "iv-recall-evidence-claim@1"),
-            ("live_coding", "Live Isolated Coding", "fund-transfer-complexity@1"),
+        curriculum = self.curriculum
+        all_exercises = sorted(curriculum.exercises.values(), key=lambda ex: ex.exercise_version_id)
+        if not all_exercises:
+            return []
+        definitions: list[tuple[str, str, tuple[ExerciseKind, ...]]] = [
+            ("architecture_walkthrough", "Architecture Walkthrough", (ExerciseKind.DIAGNOSTIC, ExerciseKind.SHORT_EXPLANATION)),
+            ("design_tradeoffs", "Design Trade-Offs", (ExerciseKind.TRADE_OFF,)),
+            ("security_review", "Security & Code Review", (ExerciseKind.CODE_REVIEW,)),
+            ("debugging", "Failure Modes & Debugging", (ExerciseKind.DEBUGGING,)),
+            ("unfamiliar_code_reading", "Post-Agent Diff & Transfer Verification", (ExerciseKind.TRANSFER, ExerciseKind.PREDICT_OUTPUT)),
+            ("fundamentals", "Fundamentals & Evidence Rigor", (ExerciseKind.RECALL,)),
+            ("live_coding", "Live Isolated Coding", (ExerciseKind.IMPLEMENTATION, ExerciseKind.CODE_COMPLETION)),
         ]
-        for scenario_id, label, default_ex_id in definitions:
-            ex = self.curriculum.exercises.get(default_ex_id)
-            if ex is None and self.curriculum.exercises:
-                ex = next(iter(self.curriculum.exercises.values()))
+        scenarios: list[dict[str, Any]] = []
+        for scenario_id, label, kinds in definitions:
+            ex = next((item for item in all_exercises if item.kind in kinds), None)
             if ex is None:
                 continue
             scenarios.append(
                 {
                     "scenario_id": scenario_id,
                     "title": label,
+                    "exercise_version_id": ex.exercise_version_id,
+                    "skill_id": ex.skill_id,
+                    "kind": ex.kind.value,
+                    "expected_minutes": ex.expected_minutes,
+                    "runner": ex.runner,
+                    "verification_kind": ex.verification_kind.value,
+                    "independent_only": True,
+                }
+            )
+        if not scenarios:
+            ex = all_exercises[0]
+            scenarios.append(
+                {
+                    "scenario_id": "general",
+                    "title": "General Independent Assessment",
                     "exercise_version_id": ex.exercise_version_id,
                     "skill_id": ex.skill_id,
                     "kind": ex.kind.value,
@@ -2364,11 +3426,12 @@ class ForgeService:
             if chosen is None:
                 raise NotFoundError(f"Unknown interview scenario '{scenario_id}'.")
 
+        curriculum = self.curriculum
         exercise_version_id: str | None = None
         if topic is not None:
-            if topic not in self.curriculum.skills:
+            if topic not in curriculum.skills:
                 raise NotFoundError(f"Unknown skill topic '{topic}'.")
-            matching = [ex for ex in self.curriculum.exercises.values() if ex.skill_id == topic]
+            matching = [ex for ex in curriculum.exercises.values() if ex.skill_id == topic]
             if matching:
                 exercise_version_id = matching[0].exercise_version_id
         elif project_id is not None and scenario_id is None:
@@ -2380,7 +3443,7 @@ class ForgeService:
                     if ps.snapshot_id == proj.latest_snapshot_id and ps.approval_status != "rejected"
                 ]
                 for sid in ps_skills:
-                    matching = [ex for ex in self.curriculum.exercises.values() if ex.skill_id == sid]
+                    matching = [ex for ex in curriculum.exercises.values() if ex.skill_id == sid]
                     if matching:
                         exercise_version_id = matching[0].exercise_version_id
                         break
@@ -2484,9 +3547,7 @@ class ForgeService:
                 and (skill_id is None or ev.payload.get("skill_id") == skill_id or ev.payload.get("attempt_id") in attempt_ids)
             ]
 
-        all_exercises: dict[str, models.ExerciseVersion] = dict(self.curriculum.exercises)
-        for ex in self.repo.list(models.ExerciseVersion):
-            all_exercises.setdefault(ex.exercise_version_id, ex)
+        all_exercises = {ex.exercise_version_id: ex for ex in self.repo.list(models.ExerciseVersion)}
         evaluation = evaluate_learning_effectiveness(attempts, grades, all_exercises)
 
         return {
@@ -2534,6 +3595,7 @@ class ForgeService:
         reviews = [r for r in self.repo.list(models.Review) if r.learner_id == learner.learner_id]
         events = self.store.list_events(learner.learner_id)
 
+        all_exercises = {ex.exercise_version_id: ex for ex in self.repo.list(models.ExerciseVersion)}
         export_obj = export_portfolio_evidence(
             learner,
             project=project,
@@ -2544,6 +3606,7 @@ class ForgeService:
             decisions=decisions,
             reviews=reviews,
             events=events,
+            exercises=all_exercises,
             redact_secrets=redact_secrets,
             include_unverified=include_unverified,
         )
@@ -2565,11 +3628,276 @@ class ForgeService:
     def restore_data(self, backup_path: Path | str) -> dict[str, Any]:
         restored = EvidenceStore.restore(Path(backup_path), self.db.db_path)
         self.db.migrate()
-        self._sync_curriculum()
         learner = self.get_active_learner()
         return {
             "restored_db_path": str(restored),
             "learner_id": learner.learner_id if learner else None,
+        }
+
+    # ------------------------------------------------------------------
+    # Dashboard Read Feeds (Activity, Sessions, Agent Status)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _summarize_activity_event(
+        event: models.LearningEvent,
+        *,
+        skill_id: str | None,
+        evidence_source: str | None,
+    ) -> str:
+        etype = event.event_type
+        payload = event.payload
+        target = skill_id or payload.get("project_id") or ""
+        if etype == EventType.GRADE_ACCEPTED.value:
+            grade = payload.get("grade") if isinstance(payload.get("grade"), Mapping) else {}
+            res = grade.get("result", "graded")
+            src = f" ({evidence_source})" if evidence_source else ""
+            return f"Grade {res} on {target}{src}".strip()
+        if etype == EventType.RUN_COMPLETED.value:
+            outcome = payload.get("outcome", "completed")
+            passed = payload.get("passed_tests", 0)
+            total = payload.get("total_tests", 0)
+            return f"Run {outcome} on {target} ({passed}/{total} tests)".strip()
+        if etype == EventType.SKILL_AUTHORED.value:
+            action = payload.get("action", "authored")
+            return f"Skill {action}: {target} (v{payload.get('version', 1)})"
+        if etype == EventType.PREREQUISITE_UPDATED.value:
+            action = payload.get("action", "updated")
+            return f"Prerequisite {action}: {payload.get('prerequisite_id')} -> {target}"
+        if etype == EventType.EXERCISE_AUTHORED.value:
+            return f"Exercise authored: {payload.get('exercise_version_id')} for {target}"
+        if etype == EventType.OBJECTIVES_UPDATED.value:
+            return f"Updated {payload.get('count', 0)} learning objective(s) ({payload.get('scope', 'learner')})"
+        if etype == EventType.HINT_REVEALED.value:
+            return f"Hint {payload.get('level', '')} revealed on {target}".strip()
+        if etype == EventType.ATTEMPT_STARTED.value:
+            return f"Started {payload.get('mode', '')} attempt on {target}".strip()
+        if etype == EventType.ATTEMPT_SUBMITTED.value:
+            return f"Submitted attempt on {target}".strip()
+        if etype == EventType.REVIEW_SCHEDULED.value:
+            return f"Scheduled review for {target} on {payload.get('due_local_date', '')}".strip()
+        if etype == EventType.REVIEW_COMPLETED.value:
+            return f"Completed review for {target}".strip()
+        if etype == EventType.DECISION_RECORDED.value:
+            return f"Recorded architecture decision ({payload.get('decision_id', '')})".strip()
+        if etype == EventType.SNAPSHOT_IMPORTED.value:
+            return f"Imported project snapshot ({payload.get('file_count', 0)} files)"
+        if etype == EventType.CONTENT_PURGED.value:
+            return f"Purged {payload.get('deleted_skills', 0)} preloaded skill(s) and {payload.get('deleted_exercises', 0)} exercise(s)"
+        return f"{etype} {target}".strip()
+
+    def list_activity(
+        self,
+        *,
+        limit: int = 50,
+        before: str | int | None = None,
+        since: int | None = None,
+        event_type: str | None = None,
+        skill_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return a paged, newest-first learning-event feed for the dashboard and agents."""
+        if not 1 <= limit <= 200:
+            raise ValidationError("limit must be between 1 and 200.")
+
+        learner = self.get_active_learner()
+        if learner is None:
+            return {"items": [], "next_before": None, "has_more": False}
+
+        before_seq: int | None = None
+        before_ts: str | None = None
+        if before is not None and str(before).strip():
+            raw_before = str(before).strip()
+            if raw_before.isdigit():
+                before_seq = int(raw_before)
+            else:
+                before_ts = raw_before
+
+        attempts_by_id = {
+            a.attempt_id: a for a in self.repo.list(models.Attempt) if a.learner_id == learner.learner_id
+        }
+        all_events = self.store.list_events(learner.learner_id, event_type=event_type)
+        # Newest first by sequence (descending).
+        all_events.sort(key=lambda e: (e.sequence or 0, e.occurred_at, e.event_id), reverse=True)
+
+        matched: list[dict[str, Any]] = []
+        for ev in all_events:
+            seq = ev.sequence or 0
+            if before_seq is not None and seq >= before_seq:
+                continue
+            if before_ts is not None and ev.occurred_at >= before_ts:
+                continue
+            if since is not None and seq <= since:
+                continue
+
+            payload = ev.payload
+            attempt_id = payload.get("attempt_id") if isinstance(payload.get("attempt_id"), str) else None
+            attempt = attempts_by_id.get(attempt_id) if attempt_id else None
+
+            ev_skill = payload.get("skill_id") if isinstance(payload.get("skill_id"), str) else (
+                attempt.skill_id if attempt else None
+            )
+            if skill_id is not None and ev_skill != skill_id:
+                continue
+
+            ev_session = payload.get("session_id") if isinstance(payload.get("session_id"), str) else (
+                attempt.session_id if attempt else None
+            )
+            ev_agent = payload.get("agent_client") if isinstance(payload.get("agent_client"), str) else None
+            ev_source: str | None = None
+            if ev.event_type == EventType.GRADE_ACCEPTED.value and isinstance(payload.get("grade"), Mapping):
+                raw_src = payload["grade"].get("evidence_source")
+                ev_source = str(raw_src) if raw_src else None
+            elif ev.event_type == EventType.RUN_COMPLETED.value and payload.get("verification_kind"):
+                ev_source = str(payload["verification_kind"])
+
+            matched.append(
+                {
+                    "event_id": ev.event_id,
+                    "sequence": ev.sequence,
+                    "type": ev.event_type,
+                    "skill": ev_skill,
+                    "session": ev_session,
+                    "agent_client": ev_agent,
+                    "evidence_source": ev_source,
+                    "test_author": payload.get("test_author"),
+                    "timestamp": ev.occurred_at,
+                    "summary": self._summarize_activity_event(ev, skill_id=ev_skill, evidence_source=ev_source),
+                    "payload": payload,
+                }
+            )
+            if len(matched) > limit:
+                break
+
+        has_more = len(matched) > limit
+        page = matched[:limit]
+        next_before = page[-1]["sequence"] if (has_more and page) else None
+        return {
+            "items": page,
+            "next_before": next_before,
+            "has_more": has_more,
+        }
+
+    def list_sessions(
+        self,
+        *,
+        limit: int = 50,
+        before: str | None = None,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Return a paged, newest-first session list for learning history."""
+        if not 1 <= limit <= 200:
+            raise ValidationError("limit must be between 1 and 200.")
+
+        learner = self.get_active_learner()
+        if learner is None:
+            return {"sessions": [], "next_before": None, "has_more": False}
+
+        projects_by_id = {p.project_id: p for p in self.repo.list(models.Project)}
+        attempts_per_session: dict[str, int] = {}
+        for att in self.repo.list(models.Attempt):
+            if att.session_id:
+                attempts_per_session[att.session_id] = attempts_per_session.get(att.session_id, 0) + 1
+
+        sessions = [
+            s
+            for s in self.repo.list(models.Session)
+            if s.learner_id == learner.learner_id and (project_id is None or s.project_id == project_id)
+        ]
+        sessions.sort(key=lambda s: (s.started_at, s.session_id), reverse=True)
+
+        before_cursor: tuple[str, str] | None = None
+        if before is not None and before.strip():
+            raw = before.strip()
+            if "|" in raw:
+                ts_part, sid_part = raw.split("|", 1)
+                before_cursor = (ts_part, sid_part)
+            else:
+                before_cursor = (raw, "")
+
+        filtered: list[models.Session] = []
+        for sess in sessions:
+            if before_cursor is not None:
+                if before_cursor[1]:
+                    if (sess.started_at, sess.session_id) >= before_cursor:
+                        continue
+                else:
+                    if sess.started_at >= before_cursor[0]:
+                        continue
+            filtered.append(sess)
+            if len(filtered) > limit:
+                break
+
+        has_more = len(filtered) > limit
+        page = filtered[:limit]
+        items: list[dict[str, Any]] = []
+        for sess in page:
+            proj = projects_by_id.get(sess.project_id) if sess.project_id else None
+            items.append(
+                {
+                    "id": sess.session_id,
+                    "session_id": sess.session_id,
+                    "project": sess.project_id,
+                    "project_id": sess.project_id,
+                    "project_alias": proj.root_alias if proj else None,
+                    "stage": sess.stage.value,
+                    "state": sess.state.value,
+                    "budget_minutes": sess.budget_minutes,
+                    "started": sess.started_at,
+                    "started_at": sess.started_at,
+                    "updated_at": sess.updated_at,
+                    "completed": sess.completed_at,
+                    "completed_at": sess.completed_at,
+                    "agent_client": sess.agent_client,
+                    "context_summary": sess.context_summary,
+                    "objectives_count": len(sess.learning_objectives) or len(sess.task_plan),
+                    "attempts_count": attempts_per_session.get(sess.session_id, 0),
+                }
+            )
+        next_before = f"{page[-1].started_at}|{page[-1].session_id}" if (has_more and page) else None
+        return {
+            "sessions": items,
+            "next_before": next_before,
+            "has_more": has_more,
+        }
+
+    def get_agent_status(self) -> dict[str, Any]:
+        """Return the last recorded external agent client and its last activity timestamp."""
+        latest_agent: str | None = None
+        latest_ts: str | None = None
+
+        def _consider(agent: str | None, ts: str | None) -> None:
+            nonlocal latest_agent, latest_ts
+            if not agent or not ts:
+                return
+            if latest_ts is None or ts > latest_ts:
+                latest_agent = agent
+                latest_ts = ts
+
+        for sess in self.repo.list(models.Session):
+            _consider(sess.agent_client, sess.updated_at or sess.started_at)
+        for skill in self.repo.list(models.Skill):
+            _consider(skill.author, skill.updated_at or skill.created_at)
+        for ex in self.repo.list(models.ExerciseVersion):
+            _consider(ex.author, ex.created_at)
+        for ev in self.store.list_events():
+            agent = ev.payload.get("agent_client")
+            if isinstance(agent, str):
+                _consider(agent, ev.occurred_at)
+
+        active = False
+        if latest_ts is not None:
+            try:
+                parsed_ts = datetime.fromisoformat(latest_ts)
+                if parsed_ts.tzinfo is None:
+                    parsed_ts = parsed_ts.replace(tzinfo=UTC)
+                active = (datetime.now(UTC) - parsed_ts.astimezone(UTC)) <= timedelta(minutes=5)
+            except ValueError:
+                active = False
+
+        return {
+            "agent_client": latest_agent,
+            "last_activity_at": latest_ts,
+            "active": active,
         }
 
     def delete_data(

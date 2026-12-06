@@ -22,17 +22,20 @@ from forge_core.domain.models import (
     LearningEvent,
     MasteryLabel,
     MasteryView,
+    ObjectiveKind,
     Project,
     Review,
     ReviewState,
     Run,
     RunOutcome,
     SelfAttestation,
+    Skill,
+    SkillVersion,
     VerificationKind,
 )
 from forge_core.errors import ValidationError
 from forge_core.export import export_portfolio_evidence
-from forge_core.learning.graph import load_curriculum
+from forge_core.learning.graph import build_curriculum_graph
 from forge_core.projects import (
     approve_project_skill,
     detect_stale_snapshot,
@@ -263,39 +266,55 @@ def test_a26_handoff_and_diff_import_workflow(tmp_path: Path) -> None:
 
     bundle = import_project_snapshot(repo, project_id="proj-pdf", root_alias="pdf-editor", config=ForgeConfig())
 
-    curriculum = load_curriculum(
-        [
-            {
-                "pack_id": "pack.frontend",
-                "version": 1,
-                "title": "Frontend & Caching",
-                "track": "frontend",
-                "skills": [
-                    {
-                        "skill_id": "ui.lifecycle",
-                        "version": 1,
-                        "title": "Component Lifecycle and Unmount Cleanup",
-                        "description": "Manage view unmount cleanup and rerender boundaries.",
-                        "objectives": ["implementation"],
-                    },
-                    {
-                        "skill_id": "cache.invalidation",
-                        "version": 1,
-                        "title": "Cache Key Design and Eviction",
-                        "description": "Design cache keys and evict stale page entries.",
-                        "objectives": ["debugging"],
-                    },
-                    {
-                        "skill_id": "sql.rls",
-                        "version": 1,
-                        "title": "Postgres Row-Level Security",
-                        "description": "Isolate multi-tenant database rows.",
-                        "objectives": ["implementation"],
-                    },
-                ],
-                "exercises": [],
-            }
-        ]
+    curriculum = build_curriculum_graph(
+        skills=[
+            Skill(
+                skill_id="ui.lifecycle",
+                title="Component Lifecycle and Unmount Cleanup",
+                description="Manage view unmount cleanup and rerender boundaries.",
+                track="frontend",
+                current_version=1,
+            ),
+            Skill(
+                skill_id="cache.invalidation",
+                title="Cache Key Design and Eviction",
+                description="Design cache keys and evict stale page entries.",
+                track="frontend",
+                current_version=1,
+            ),
+            Skill(
+                skill_id="sql.rls",
+                title="Postgres Row-Level Security",
+                description="Isolate multi-tenant database rows.",
+                track="frontend",
+                current_version=1,
+            ),
+        ],
+        skill_versions=[
+            SkillVersion(
+                skill_version_id="ui.lifecycle@1",
+                skill_id="ui.lifecycle",
+                version=1,
+                objectives=[ObjectiveKind.IMPLEMENTATION],
+                content_hash="h1",
+            ),
+            SkillVersion(
+                skill_version_id="cache.invalidation@1",
+                skill_id="cache.invalidation",
+                version=1,
+                objectives=[ObjectiveKind.DEBUGGING],
+                content_hash="h2",
+            ),
+            SkillVersion(
+                skill_version_id="sql.rls@1",
+                skill_id="sql.rls",
+                version=1,
+                objectives=[ObjectiveKind.IMPLEMENTATION],
+                content_hash="h3",
+            ),
+        ],
+        exercises=[],
+        prerequisites=[],
     )
 
     ticket = "Switching between Editor and Organizer rerenders too many pages"

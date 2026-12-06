@@ -306,7 +306,7 @@ export function SystemDrawer({
                   type="text"
                   value={deleteSkillId}
                   onChange={(e) => setDeleteSkillId(e.target.value)}
-                  placeholder="backend.rls.owner_policy"
+                  placeholder="skill.id"
                 />
               </div>
             )}

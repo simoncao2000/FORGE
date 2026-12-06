@@ -1,0 +1,35 @@
+# ADR-004: Empty-by-Default Installs and Agent-Authored Curriculum
+
+**Status:** Accepted
+**Date:** 2026-12-06
+
+## Context
+
+FORGE originally shipped 8 preloaded YAML curriculum packs (`content/packs/`, 50 skills, 18 executable labs) loaded automatically on every startup via `load_curriculum`. That created two problems for an agent-first mentor:
+
+1. New installs started cluttered with topics the learner never asked to study, and topics outside those 8 packs (Go, Kubernetes, C++, compilers, databases) had no path into FORGE.
+2. External coding agents (Claude Code, Codex, Antigravity, OpenCode) already know how to break any engineering goal into skills, prerequisites, and practice exercises, whereas FORGE's job is to validate, isolate execution, and stay the single source of truth for history, mastery, evidence, and spaced repetition.
+
+## Decision
+
+1. **Empty by default; SQLite is the sole curriculum store.** Preloaded packs (`content/packs/`) and pack loaders (`load_curriculum`, `check_content_migration`, `_sync_curriculum`) are removed. Fresh `forge init` creates an empty learning profile (`0` skills, `0` exercises). Progress and mastery responses never invent values for zero denominators or unassessed skills (`p: null`, `display_label: "unassessed"`, `fraction: null`).
+2. **Schema additions (`004_agent_authored_curriculum.sql`).**
+   - `skills` gains `origin` (`agent` | `legacy_pack`, defaulting existing rows to `legacy_pack`), `author` (`agent_client`), `difficulty`, `created_at`, `updated_at`.
+   - `skill_prerequisites` stores directed prerequisite edges with `CHECK (skill_id != prerequisite_id)`, foreign-key cascades, and a backfill from existing `skill_versions.prerequisite_ids`.
+   - `exercise_versions` gains `origin`, `author`, `file_allowlist`, `entry_command_template`, `limits`, `starter_files`, `public_tests`, `protected_tests`, `reference_solution`, `created_at` so executable exercises live self-contained in SQLite without disk packs.
+   - `learners` and `sessions` gain structured `learning_objectives` (`goal -> skill_ids`).
+   - `runs` gains `test_author` (`agent_client` who authored the exercise).
+3. **Agent authoring tools.** Added to `forge_core/mcp/tools.py` (served identically over `forge mcp` and `forge tool`):
+   - `forge_upsert_skill` — creates a skill or bumps `skill_versions` on change without rewriting history.
+   - `forge_add_prerequisite` / `forge_remove_prerequisite` — persists edges in `skill_prerequisites`, rejecting unknown skills, self-edges, and cycles.
+   - `forge_create_exercise` — creates qualitative or executable exercises with inline starter files, public/hidden tests, and reference solution. Executable exercises pass `validate_exercise_quarantine` (trusted template, safe relative paths, reference solution passing in real isolated Docker, optional negative solution failing) before persistence. Tests freeze by `test_hash` at creation; modifying an exercise creates a superseding version (`@2`, `@3`), and `ForgeRepository` blocks editing any `exercise_version_id` that already has attempts.
+   - `forge_set_learning_objectives` — records `{goal, skill_ids}` on the learner profile or an active session.
+4. **Evidence rule for agent-authored frozen tests.** Learner code passing agent-authored, hash-frozen tests in FORGE's verified isolated runner (`--network=none`, read-only image, host-side black-box controller) is recorded as `verified_execution`. The exercise author (`agent_client`) is attached to `runs.test_author`, `grades.observed_facts`, `RunCompleted` / `GradeAccepted` events, and portfolio exports (`test_author` / `[test author: <agent>]`). Agents still cannot fabricate run results, set mastery, read hidden tests/solutions/hints outside the tracked hint path, edit tests once attempts begin, or propose assessments for executable exercises.
+5. **Safe migration for existing installs (`forge content purge-preloaded`).** Defaults to `--dry-run`, reporting counts of preloaded skills, exercises, and orphaned `pack_doc` sources that would be deleted versus kept. With `--yes`, it writes an atomic backup via `backup_data`, keeps every preloaded skill/exercise referenced by learner history (attempts, grades, events, reviews, project mappings, mastery views, or agent exercises) marked `legacy_pack`, deletes untouched preloaded rows, and is idempotent across reruns.
+6. **Dashboard read feeds.** Added `GET /api/v1/activity`, `GET /api/v1/sessions`, and `GET /api/v1/agent/status` (plus read-only MCP tools `forge_list_activity` and `forge_list_sessions`).
+
+## Consequences
+
+- Agents can teach any engineering topic from scratch while preserving FORGE's BKT, mastery policy, spaced review, and isolated execution guarantees unchanged.
+- Existing learners upgrading from pre-1.2 databases keep all historical evidence intact and opt into purging unused preloaded content via `forge content purge-preloaded --yes` with an automatic backup.
+- `content/fixtures/` (`ml_synthetic_events.csv`, `sample.pdf`) remains in-repo for the Section 7.5 ML Learning Lab (`A30`) and optional `pypdfium2` real-library verification (`A24`).

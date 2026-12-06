@@ -50,11 +50,60 @@ def _load_measure_perf() -> Any:
     return mod
 
 
+def _seed_system_skills(svc: ForgeService) -> None:
+    svc.upsert_skill(
+        agent_client="agent-a",
+        skill_id="fundamentals.http.basics",
+        title="HTTP Status Basics",
+        description="HTTP status codes and semantics.",
+        track="fundamentals",
+    )
+    svc.create_exercise(
+        agent_client="agent-a",
+        skill_id="fundamentals.http.basics",
+        exercise_id="fund-diag-http",
+        kind="diagnostic",
+        prompt="Explain the difference between HTTP 400 and 503.",
+        hints={"H1": "Compare client vs server responsibility."},
+    )
+    svc.upsert_skill(
+        agent_client="agent-a",
+        skill_id="fundamentals.debugging.hypotheses",
+        title="Debugging Hypotheses",
+        description="Form falsifiable hypotheses before editing.",
+        track="fundamentals",
+    )
+    svc.create_exercise(
+        agent_client="agent-a",
+        skill_id="fundamentals.debugging.hypotheses",
+        exercise_id="fund-debug-hypotheses",
+        kind="debugging",
+        prompt="Outline a falsifiable hypothesis for a flaky retry.",
+        hints={"H1": "State what evidence would falsify your guess."},
+    )
+    svc.upsert_skill(
+        agent_client="agent-a",
+        skill_id="rust.ownership.moves",
+        title="Rust Ownership and Moves",
+        description="Borrowing and move semantics in Rust.",
+        track="rust",
+    )
+    svc.create_exercise(
+        agent_client="agent-a",
+        skill_id="rust.ownership.moves",
+        exercise_id="rust-recall-moves",
+        kind="recall",
+        prompt="Explain when a value moves vs borrows in Rust.",
+        hints={"H1": "Check Copy vs non-Copy types."},
+    )
+
+
 def test_a28_restart_mid_session_and_backup_restore(tmp_path: Path) -> None:
     """A28: Restarting mid-session and restoring a backup consistently recover attempts, assistance, reviews, and masteries."""
     forge_home = tmp_path / "forge_home"
     svc = ForgeService(forge_home=forge_home)
     svc.init_workspace()
+    _seed_system_skills(svc)
 
     # 1. Create a graded independent pass so mastery + scheduled review exist.
     sess_done = svc.start_session(topic="fundamentals.http.basics", budget_minutes=30)
@@ -133,6 +182,7 @@ def test_a29_scoped_deletion_rebuilds_views(tmp_path: Path) -> None:
     forge_home = tmp_path / "forge_home"
     svc = ForgeService(forge_home=forge_home)
     svc.init_workspace()
+    _seed_system_skills(svc)
     learner = svc.ensure_learner()
 
     repo_a = tmp_path / "repo_a"

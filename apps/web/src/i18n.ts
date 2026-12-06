@@ -89,7 +89,7 @@ const EN_COPY: LocaleStrings = {
   skills: {
     title: "Skill Atlas & Prerequisite Graph",
     intro:
-      "Explore micro-skills across packs. Prerequisite mastery never transfers automatically—each skill requires its own independent evidence.",
+      "Explore micro-skills across tracks. Prerequisite mastery never transfers automatically—each skill requires its own independent evidence.",
     dagTitle: "Directed Prerequisite Graph",
     listTitle: "Searchable Skill Directory",
     detailTitle: "Skill Evidence Detail",

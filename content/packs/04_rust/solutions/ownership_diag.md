@@ -1,1 +1,0 @@
-Passing `s: String` by value moves ownership into `consume` and drops `s` when `consume` returns, so any later use of `s` fails with `E0382` ("borrow of moved value"). Changing the parameter to `s: &str` borrows the string without transferring ownership or allocating a heap copy with `.clone()`, allowing the caller to retain `s`.

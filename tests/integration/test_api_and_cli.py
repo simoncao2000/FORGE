@@ -109,26 +109,80 @@ def test_api_security_and_end_to_end_http_workflow(tmp_path: Path) -> None:
     )
     assert bad_csrf_post.status_code == 403
 
-    # 3. Doctor, Mission, Skills, Source search
+    # 3. Empty fresh install: Doctor, Mission, Skills, Activity, Sessions, Agent Status
     doc = client.get("/api/v1/doctor")
     assert doc.status_code == 200
     assert doc.json()["sqlite"]["fts5"] is True
 
+    empty_mission = client.get("/api/v1/mission?minutes=30")
+    assert empty_mission.status_code == 200
+    assert "provider_status" not in empty_mission.json()
+    assert empty_mission.json()["available_minutes"] == 30
+    assert empty_mission.json()["recommended_next"] is None
+    assert empty_mission.json()["learning_progress"]["total_skills"] == 0
+    assert empty_mission.json()["learning_progress"]["fraction"] is None
+
+    assert client.get("/api/v1/skills").json()["skills"] == []
+    assert client.get("/api/v1/activity").json()["items"] == []
+    assert client.get("/api/v1/sessions").json()["sessions"] == []
+    assert client.get("/api/v1/agent/status").json() == {
+        "agent_client": None,
+        "last_activity_at": None,
+        "active": False,
+    }
+
+    # Author skills and exercises through ForgeService (as an external agent would).
+    svc.upsert_skill(
+        agent_client="codex",
+        skill_id="fundamentals.http.basics",
+        title="HTTP Status Basics",
+        description="HTTP status codes and handler contracts.",
+        track="fundamentals",
+    )
+    svc.create_exercise(
+        agent_client="codex",
+        skill_id="fundamentals.http.basics",
+        exercise_id="fund-diag-http",
+        kind="diagnostic",
+        prompt="Explain the difference between HTTP 400 and 503.",
+        hints={"H1": "Compare client vs transient server errors."},
+    )
+    svc.upsert_skill(
+        agent_client="codex",
+        skill_id="fundamentals.complexity",
+        title="Time Complexity & Deduplication",
+        description="Linear-time duplicate detection with hash tables.",
+        track="fundamentals",
+    )
+    svc.add_prerequisite(
+        agent_client="codex",
+        skill_id="fundamentals.complexity",
+        prerequisite_id="fundamentals.http.basics",
+    )
+    svc.create_exercise(
+        agent_client="codex",
+        skill_id="fundamentals.complexity",
+        exercise_id="fund-recall-complexity",
+        kind="recall",
+        prompt="State the average-case lookup time of a hash table.",
+    )
+
     mission = client.get("/api/v1/mission?minutes=30")
     assert mission.status_code == 200
-    assert "provider_status" not in mission.json()
-    assert mission.json()["available_minutes"] == 30
     assert "project_completion" in mission.json()
     assert "learning_progress" in mission.json()
+    assert mission.json()["learning_progress"]["total_skills"] == 2
 
     skills = client.get("/api/v1/skills?track=fundamentals")
     assert skills.status_code == 200
-    assert len(skills.json()["skills"]) >= 5
+    assert len(skills.json()["skills"]) == 2
+    assert skills.json()["edges"] == [{"from": "fundamentals.http.basics", "to": "fundamentals.complexity"}]
 
     detail = client.get("/api/v1/skills/fundamentals.http.basics")
     assert detail.status_code == 200
     assert detail.json()["display_label"] == "unassessed"
     assert detail.json()["p"] is None
+    assert "hints" not in detail.json()["exercises"][0]
 
     # 4. Project import -> approve skill -> decision -> handoff -> import-diff
     proj_resp = client.post(
@@ -291,6 +345,39 @@ def test_api_security_and_end_to_end_http_workflow(tmp_path: Path) -> None:
     # Executable Docker submission if isolation is available
     iso = check_isolation(svc.config.runner)
     if iso.available and iso.images_ready.get(svc.config.runner.polyglot_image):
+        py_solution = (
+            "def solve(data):\n"
+            "    seen = {}\n"
+            "    for idx, val in enumerate(data['values']):\n"
+            "        if val in seen:\n"
+            "            return {'found': True, 'first_index': seen[val], 'second_index': idx, 'value': val}\n"
+            "        seen[val] = idx\n"
+            "    return {'found': False, 'first_index': -1, 'second_index': -1, 'value': None}\n"
+        )
+        svc.create_exercise(
+            agent_client="codex",
+            skill_id="fundamentals.complexity",
+            exercise_id="fund-transfer-complexity",
+            kind="transfer",
+            prompt="Return first duplicate indices in O(n).",
+            runner="python",
+            starter_files={"solution.py": "def solve(data):\n    return None\n"},
+            public_tests=[
+                {
+                    "id": "dup",
+                    "input_json": {"values": [3, 1, 3]},
+                    "expected_json": {"found": True, "first_index": 0, "second_index": 2, "value": 3},
+                }
+            ],
+            hidden_tests=[
+                {
+                    "id": "none",
+                    "input_json": {"values": [1, 2, 3]},
+                    "expected_json": {"found": False, "first_index": -1, "second_index": -1, "value": None},
+                }
+            ],
+            reference_solution={"solution.py": py_solution},
+        )
         att_py = client.post(
             "/api/v1/attempts",
             json={
@@ -306,32 +393,34 @@ def test_api_security_and_end_to_end_http_workflow(tmp_path: Path) -> None:
         py_sub = client.post(
             f"/api/v1/attempts/{py_id}/submit",
             json={
-                "submission_content": (
-                    "import json, sys\n"
-                    "def first_duplicate_indices(values):\n"
-                    "    seen = {}\n"
-                    "    for idx, val in enumerate(values):\n"
-                    "        if val in seen:\n"
-                    "            return {'found': True, 'first_index': seen[val], 'second_index': idx, 'value': val}\n"
-                    "        seen[val] = idx\n"
-                    "    return {'found': False, 'first_index': -1, 'second_index': -1, 'value': None}\n"
-                    "if __name__ == '__main__':\n"
-                    "    data = json.loads(sys.stdin.read())\n"
-                    "    print(json.dumps(first_duplicate_indices(data['values']), sort_keys=True, separators=(',', ':')))\n"
-                ),
+                "submission_content": py_solution,
                 "idempotency_key": "py-k1",
             },
             headers=headers,
         )
         assert py_sub.status_code == 200
         assert py_sub.json()["run"]["outcome"] == "passed"
+        assert py_sub.json()["run"]["test_author"] == "codex"
         assert py_sub.json()["grade"]["result"] == "pass"
 
-    # 6. Reviews, Interviews, ML Lab, Evidence, Settings, Backup, Delete
+    # 6. Reviews, Interviews, Activity, Sessions, Agent Status, ML Lab, Evidence, Settings, Backup, Delete
     assert client.get("/api/v1/reviews/due").status_code == 200
     iv_scenarios = client.get("/api/v1/interviews/scenarios")
     assert iv_scenarios.status_code == 200
-    assert len(iv_scenarios.json()["scenarios"]) >= 5
+    assert len(iv_scenarios.json()["scenarios"]) >= 2
+
+    activity = client.get("/api/v1/activity?limit=5")
+    assert activity.status_code == 200
+    assert len(activity.json()["items"]) == 5
+
+    sessions_list = client.get("/api/v1/sessions?limit=5")
+    assert sessions_list.status_code == 200
+    assert len(sessions_list.json()["sessions"]) >= 1
+
+    agent_status = client.get("/api/v1/agent/status")
+    assert agent_status.status_code == 200
+    assert agent_status.json()["agent_client"] == "codex"
+    assert agent_status.json()["last_activity_at"] is not None
 
     iv_start = client.post(
         "/api/v1/interviews/start",
@@ -408,7 +497,50 @@ def test_cli_end_to_end_commands(tmp_path: Path, capsys: pytest.CaptureFixture[s
     commit_sha = _create_sample_repo(repo_dir)
 
     assert cli_main(["--home", str(forge_home), "init"]) == 0
+    init_out = json.loads(capsys.readouterr().out)
+    assert init_out["skills_count"] == 0
+    assert init_out["exercises_count"] == 0
+
+    # Author a skill and exercise via `forge tool`
+    assert (
+        cli_main(
+            [
+                "--home",
+                str(forge_home),
+                "tool",
+                "forge_upsert_skill",
+                "agent_client=cli-agent",
+                "skill_id=fundamentals.http.basics",
+                "title=HTTP Basics",
+                "description=HTTP status semantics",
+                "track=fundamentals",
+            ]
+        )
+        == 0
+    )
     capsys.readouterr()
+    assert (
+        cli_main(
+            [
+                "--home",
+                str(forge_home),
+                "tool",
+                "forge_create_exercise",
+                "agent_client=cli-agent",
+                "skill_id=fundamentals.http.basics",
+                "exercise_id=fund-diag-http",
+                "kind=diagnostic",
+                "prompt=Explain HTTP 400 vs 503.",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    assert cli_main(["--home", str(forge_home), "content", "purge-preloaded", "--dry-run", "--json"]) == 0
+    purge_out = json.loads(capsys.readouterr().out)
+    assert purge_out["dry_run"] is True
+    assert purge_out["would_delete"]["skills"] == 0
 
     assert cli_main(["--home", str(forge_home), "doctor", "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)

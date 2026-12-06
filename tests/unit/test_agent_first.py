@@ -15,7 +15,24 @@ QUALITATIVE_EXERCISE = "backend-recall-transactions@1"
 
 @pytest.fixture()
 def svc(tmp_path: Path) -> ForgeService:
-    return ForgeService(forge_home=tmp_path / "home")
+    service = ForgeService(forge_home=tmp_path / "home")
+    service.upsert_skill(
+        agent_client="agent-a",
+        skill_id="backend.transactions.isolation",
+        title="Transactions & Isolation",
+        description="ACID properties and isolation anomalies.",
+        track="backend",
+    )
+    service.create_exercise(
+        agent_client="agent-a",
+        skill_id="backend.transactions.isolation",
+        exercise_id="backend-recall-transactions",
+        kind="recall",
+        prompt="Explain atomicity and isolation.",
+        hints={"H1": "Recall what happens when a transaction aborts.", "H4": "Atomicity rolls back all changes."},
+        rubric_criteria=["Defines atomicity", "Defines isolation"],
+    )
+    return service
 
 
 def _submitted_qualitative(svc: ForgeService, *, agent: str = "agent-a", independent: bool = False) -> dict:

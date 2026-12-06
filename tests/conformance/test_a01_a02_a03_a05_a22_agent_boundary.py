@@ -29,7 +29,24 @@ QUALITATIVE_EXERCISE = "backend-recall-transactions@1"
 
 @pytest.fixture()
 def svc(tmp_path: Path) -> ForgeService:
-    return ForgeService(forge_home=tmp_path / "home")
+    service = ForgeService(forge_home=tmp_path / "home")
+    service.upsert_skill(
+        agent_client="agent-a",
+        skill_id="backend.transactions.isolation",
+        title="Transaction Isolation",
+        description="ACID properties and isolation anomalies.",
+        track="backend",
+    )
+    service.create_exercise(
+        agent_client="agent-a",
+        skill_id="backend.transactions.isolation",
+        exercise_id="backend-recall-transactions",
+        kind="recall",
+        prompt="Explain atomicity and isolation in SQL transactions.",
+        hints={"H1": "Think about what happens on rollback.", "H4": "Atomicity is all-or-nothing."},
+        rubric_criteria=["Names atomicity", "Names isolation"],
+    )
+    return service
 
 
 def _sample_source(source_id: str, origin: str, title: str, content: str) -> Source:
@@ -277,7 +294,31 @@ def test_a22_agent_judgment_cannot_claim_or_override_verification(
                                    evidence_source=source)
 
     # Tests decide executable work: an agent cannot replace a runner-decided grade.
-    exercise = next(e for e in svc.curriculum.exercises.values() if resolve_trusted_template(e) != "manual")
+    def _passing_quarantine(_ws: object, _ex: object, *, attempt_id: str, **_kw: object) -> Run:
+        return Run(
+            run_id="run-q", attempt_id=attempt_id, runner_identity="fake", fixture_version="f1",
+            suite_version="s1", verification_kind=VerificationKind.VERIFIED_EXECUTION,
+            outcome=RunOutcome.PASSED, exit_reason="passed", passed_tests=1,
+            total_tests=1, stdout_excerpt="", stderr_excerpt="", elapsed_ms=5,
+            created_at="2026-01-15T12:00:00+00:00",
+        )
+
+    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, _files: None)
+    monkeypatch.setattr(svc.controller, "run", _passing_quarantine)
+    created = svc.create_exercise(
+        agent_client="agent-a",
+        skill_id="backend.transactions.isolation",
+        exercise_id="tx-exec-a22",
+        kind="implementation",
+        prompt="Implement solve(x).",
+        runner="python",
+        starter_files={"solution.py": "def solve(x):\n    return 0\n"},
+        public_tests=[{"id": "p1", "input_json": {"n": 2}, "expected_json": 4}],
+        hidden_tests=[{"id": "h1", "input_json": {"n": 5}, "expected_json": 10}],
+        reference_solution={"solution.py": "def solve(x):\n    return x['n'] * 2\n"},
+    )
+    exercise = svc._resolve_exercise(created["exercise_version_id"])
+    assert resolve_trusted_template(exercise) != "manual"
 
     def _failed_run(_ws: object, _ex: object, *, attempt_id: str, **_kw: object) -> Run:
         return Run(
@@ -288,7 +329,6 @@ def test_a22_agent_judgment_cannot_claim_or_override_verification(
             created_at="2026-01-15T12:01:00+00:00",
         )
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, _files: None)
     monkeypatch.setattr(svc.controller, "run", _failed_run)
     attempt = svc.start_attempt(exercise.exercise_version_id, agent_client="agent-a")["attempt"]
     decided = svc.submit_attempt(attempt["attempt_id"], submission_content="x", agent_client="agent-a")["grade"]

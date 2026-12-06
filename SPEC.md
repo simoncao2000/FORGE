@@ -40,12 +40,12 @@ Not an autonomous feature-writing agent, general chat assistant, plagiarism dete
 The primary V1 experience is: learner -> external coding agent (Claude Code, Codex, Antigravity, OpenCode or any MCP client) -> FORGE tools over a local stdio MCP server (`forge mcp`) or the equivalent CLI (`forge tool <name> key=value ...`) -> application services -> SQLite. The agent teaches; FORGE validates and decides. FORGE contains no LLM provider integration: no provider configuration, no API keys, no outbound model calls.
 
 - Every tool is a thin typed wrapper over one application-service method; MCP, CLI and HTTP are peer adapters over the same methods with no adapter-only business logic.
+- New FORGE installs start with an empty curriculum (`0` skills, `0` exercises). External agents author skills, acyclic prerequisites, quarantined exercises, and learning objectives through FORGE tools for any engineering topic; SQLite is the single source of truth ([ADR-004](docs/decisions/004-agent-authored-curriculum.md)).
 - Every mutating tool takes an `agent_client` slug. Sessions persist the last agent client and an agent-written `context_summary` (length-capped, untrusted data). Learning events record the acting agent client. A session read returns objectives, attempts, completed activities, assistance history, assessments and the summary, so a different agent can resume without shared chat history.
-- Every grade names its evidence source: verified execution kinds from FORGE's runner, `model_judgment`, or `learner_self_attestation`. Agents may propose only the latter two; proposals are stored provisional, never change mastery, and only fill attempts awaiting qualitative assessment. Executable mastery requires verified execution through the existing policy.
-- No tool can set mastery, run SQL, fabricate run results, bypass hint and assistance tracking, read solutions or hidden tests outside the tracked hint path, or run learner code outside verified isolation (fail closed).
-- Agent-written transfer exercises are stored unverified (`manual_unverified`) and can never yield executable mastery.
-- A portable `skills/forge/SKILL.md` tells agents how to teach with these tools. FORGE cannot control an agent outside its tool boundary; it records consequences instead.
-- Teaching, qualitative assessment and exercise ideas come only from external agents through the propose/record tools. Project skill maps are deterministic hypotheses that require approval.
+- Every grade names its evidence source: verified execution kinds from FORGE's runner, `model_judgment`, or `learner_self_attestation`. Learner code passing agent-authored, hash-frozen tests in verified isolation is recorded as `verified_execution` with the exercise author (`agent_client`) attached to the run, grade, and portfolio export. Agents may propose only `model_judgment` or `learner_self_attestation` on qualitative exercises; proposals are stored provisional and never change mastery.
+- No tool can set mastery, run SQL, fabricate run results, edit an exercise's frozen tests after attempts begin, bypass hint and assistance tracking, read hints, solutions, or hidden tests outside the tracked hint path, or run learner code outside verified isolation (fail closed).
+- Progress and mastery responses never invent values: a skill with no evidence reports `unassessed` (`p: null`), and empty denominators report `null` rather than `0%`.
+- A portable `skills/forge/SKILL.md` tells agents how to diagnose goals, author curriculum, and teach with these tools. FORGE cannot control an agent outside its tool boundary; it records consequences instead.
 
 The reference product also ships a local web application, repositioned as a companion dashboard over the same data, and a CLI. Default visual design: calm, dense enough for engineering work, keyboard-friendly, dark/light themes, no gamified streak pressure. The agent may use another delivery surface only if it preserves the same workflows, evidence and accessibility. The local UI must be usable without an LLM for browsing and reviewing existing material.
 
@@ -117,48 +117,17 @@ Reference implementation defaults (not mandatory): TypeScript UI with React, a P
 
 A skill is a small assessable knowledge component, not a whole technology. Separate `conceptual`, `implementation`, `debugging`, and `transfer` objectives. A prerequisite edge means prior competency is useful for attempting the dependent skill. Cycles are invalid; references must resolve. Skill IDs are stable across content revisions. A material revision that changes assessed behavior requires a new version and explicit migration/reassessment.
 
-### 5.1 Initial curriculum packs
+### 5.1 Agent-authored curriculum (empty by default)
 
-Each pack MUST include a diagnostic, at least one runnable or reproducible lab, an independent transfer task, a recall item, a debugging scenario, a source list and a misconception map. No paid accounts required. A complete v1 includes these minimum skill seeds:
+New installs start with an empty SQLite curriculum (`0` skills, `0` exercises). External agents author skills, directed prerequisite edges (`skill_prerequisites`), exercises, and learning objectives for any engineering topic through FORGE's validated tools (`forge_upsert_skill`, `forge_add_prerequisite`, `forge_remove_prerequisite`, `forge_create_exercise`, `forge_set_learning_objectives`). Existing databases upgraded from pre-1.2 installs can remove untouched preloaded pack rows safely via `forge content purge-preloaded` (dry-run by default; `--yes` writes a backup first and retains any legacy skill or exercise with learner history marked `legacy_pack`).
 
-| Pack | Required skills | Representative challenge |
-|---|---|---|
-| Engineering fundamentals | Git diffs, control flow, HTTP, tests, debugging hypotheses, API contracts, complexity | Investigate a failing endpoint from logs and tests |
-| Backend / Supabase | SQL joins/indexes, schema, migrations, auth/JWT, RLS, transactions, realtime concepts | Write a task-owner RLS policy; test two users and a denied operation |
-| AWS | IAM, S3, presigned URLs, compute/network boundaries, billing and operational failure | Inspect a policy and fix denied access using fixtures or local emulation |
-| Rust | moves, borrowing, lifetimes, Option/Result, traits, resource cleanup | Fix a moved-value error without an unnecessary clone; handle an invalid input |
-| PDFium / systems | document/page handles, bitmap ownership, coordinate systems, render vs extract vs edit, WASM boundary, cache invalidation | Diagnose retained handles and a stale render in a deterministic resource-lifecycle lab |
-| ML/LLM engineering | train/validation/test, logistic regression, metrics, embeddings, retrieval, structured outputs, hallucinations, prompt injection, evaluation | Train and evaluate a tiny classifier; build and test a grounded retrieval flow |
-| Frontend / performance | component lifecycle, state ownership, render profiling, cache keys, async race conditions | Prevent a stale request from replacing a newer result |
-| Interviews / ownership | architecture explanation, trade-offs, code review, failure modes, verification | Explain a project decision and independently repair a representative bug |
-
-AWS/Supabase labs may use an emulator or local Postgres/Supabase environment; display which behavior is simulated, and do not claim parity with managed services. RLS labs must use non-owner identities with RLS enabled and check both allowed and denied behavior. PDFium labs may begin with a handle simulator but must include an optional documented real-library exercise with a pinned binding and local sample PDF; the UI must distinguish simulation from actual PDFium use. Rust must compile in an isolated runner for real executable evidence. Missing external toolchains are shown as unavailable, not passed.
+Executable labs support Python, TypeScript, Rust, local Postgres 16 RLS, AWS/PDFium simulators (always explicitly labeled `simulated_environment`), and optional `pypdfium2` real-library execution using `content/fixtures/sample.pdf`. Missing external toolchains are reported as unavailable/blocked, never passed.
 
 ### 5.2 Content schema and authoring
 
-A content pack contains version, skills, prerequisites, learning objectives, trusted source references, exercises, rubric, hints, test manifests and solutions. For example:
+Each skill records its `author` (`agent_client`), `origin` (`agent` | `legacy_pack`), `difficulty`, free-text `track`, and immutable versioned history (`skill_versions`). Prerequisite edges live as normalized rows in `skill_prerequisites` and are validated acyclic with no self-edges or unknown references on insert.
 
-```yaml
-id: backend.rls.owner-read
-version: 1
-prerequisites: [backend.sql.predicates, backend.auth.identity]
-objectives: [explain, implement, debug, transfer]
-sources:
-  - https://supabase.com/docs/guides/database/postgres/row-level-security
-exercise:
-  id: owner-read-policy-v1
-  primary_skill: backend.rls.owner-read
-  kind: implementation
-  difficulty: 2
-  expected_minutes: 20
-  runner: postgres-local
-  rubric: owner-policy-rubric-v1
-  tests: owner-policy-suite-v1
-  hints: [concept, direction, pseudocode]
-  solution_ref: solutions/owner-read.sql
-```
-
-Actual exercise manifests specify file allowlist, initial fixture hash, language/runtime image digest, commands from a trusted registry, resource limits, public tests, protected test bundle, objective rubric, expected failure cases and reference-solution checks. Generated labs are quarantined until schema and path validation, reference solution execution, negative/mutation checks and sandbox checks pass. A human can approve conceptual-only content; code exercises without executable verification MUST be labeled as such. No model-generated test shell commands may execute outside approved templates. Core tests and rubric must be fixed before an assessment begins.
+Each `exercise_versions` row persists its `author`, `origin`, `file_allowlist`, trusted `entry_command_template`, bounded resource `limits`, inline `starter_files`, inline `public_tests` and `protected_tests`, `reference_solution`, and content hashes (`fixture_hash`, `test_hash`, `rubric_hash`). Generated executable exercises are quarantined via `validate_exercise_quarantine` (schema/path checks, trusted template check, isolated reference solution pass, optional negative solution failure) before persistence. Tests freeze at creation by `test_hash`; an exercise with recorded attempts cannot be edited, only superseded by a new version. Hints, protected tests, and reference solutions are never returned by learner-facing reads; hints come only through `request_attempt_hint`. No model-generated shell commands may execute outside approved templates.
 
 ### 5.3 Documentation and grounding
 

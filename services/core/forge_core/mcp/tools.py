@@ -6,12 +6,19 @@ single agent-facing contract and no adapter-only business logic.
 """
 
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from forge_core.domain.models import AssistanceMode, HintLevel, SelfAttestation, SessionStage
-from forge_core.services import AGENT_CLIENT_PATTERN, ForgeService
+from forge_core.domain.models import (
+    AssistanceMode,
+    ExerciseKind,
+    HintLevel,
+    ObjectiveKind,
+    SelfAttestation,
+    SessionStage,
+)
+from forge_core.services import AGENT_CLIENT_PATTERN, SLUG_PATTERN, ForgeService
 
 AgentClient = Annotated[
     str,
@@ -20,10 +27,18 @@ AgentClient = Annotated[
         description="Your client slug, e.g. 'claude-code' or 'codex'. Recorded on the session and learning events.",
     ),
 ]
+Slug = Annotated[
+    str,
+    Field(
+        pattern=SLUG_PATTERN.pattern,
+        description="Lowercase slug (letters, digits, '.', '_', '-'; max 80).",
+    ),
+]
 ContextSummary = Annotated[
     str,
     Field(max_length=4000, description="Concise handoff note for the next agent. Stored as untrusted data."),
 ]
+AssessmentKind = Literal["diagnostic", "practice", "delayed_review", "interview"]
 LargeText = Annotated[str, Field(max_length=200_000)]
 Json = dict[str, Any]
 
@@ -79,17 +94,133 @@ def forge_export_portfolio(svc: ForgeService, project_id: str | None = None,
     return svc.export_portfolio(project_id=project_id, include_unverified=include_unverified)
 
 
+def forge_list_activity(svc: ForgeService, limit: Annotated[int, Field(ge=1, le=200)] = 50,
+                        before: str | None = None, since: int | None = None,
+                        event_type: str | None = None, skill_id: str | None = None) -> Json:
+    """Paged newest-first learning-event feed (type, skill, session, agent_client, evidence_source, timestamp)."""
+    return svc.list_activity(limit=limit, before=before, since=since, event_type=event_type, skill_id=skill_id)
+
+
+def forge_list_sessions(svc: ForgeService, limit: Annotated[int, Field(ge=1, le=200)] = 50,
+                        before: str | None = None, project_id: str | None = None) -> Json:
+    """Paged newest-first session list for resuming or inspecting learning history."""
+    return svc.list_sessions(limit=limit, before=before, project_id=project_id)
+
+
+# --- Curriculum authoring ---------------------------------------------------------
+
+
+def forge_upsert_skill(
+    svc: ForgeService,
+    agent_client: AgentClient,
+    skill_id: Slug,
+    title: Annotated[str, Field(min_length=1, max_length=200)],
+    description: Annotated[str, Field(min_length=1, max_length=2000)],
+    track: Annotated[str, Field(min_length=1, max_length=120)],
+    difficulty: Annotated[int, Field(ge=1, le=5)] = 2,
+    is_practical: bool = True,
+    objectives: list[ObjectiveKind] | None = None,
+    sources: Annotated[list[str], Field(max_length=20)] | None = None,
+    misconceptions: Annotated[list[dict[str, str]], Field(max_length=20)] | None = None,
+) -> Json:
+    """Create a skill or bump its version on change without rewriting history."""
+    return svc.upsert_skill(
+        agent_client=agent_client,
+        skill_id=skill_id,
+        title=title,
+        description=description,
+        track=track,
+        difficulty=difficulty,
+        is_practical=is_practical,
+        objectives=objectives,
+        sources=sources,
+        misconceptions=misconceptions,
+    )
+
+
+def forge_add_prerequisite(svc: ForgeService, agent_client: AgentClient, skill_id: Slug,
+                           prerequisite_id: Slug) -> Json:
+    """Add a prerequisite edge (prerequisite_id -> skill_id). Rejects unknown skills, self-edges, and cycles."""
+    return svc.add_prerequisite(agent_client=agent_client, skill_id=skill_id, prerequisite_id=prerequisite_id)
+
+
+def forge_remove_prerequisite(svc: ForgeService, agent_client: AgentClient, skill_id: Slug,
+                              prerequisite_id: Slug) -> Json:
+    """Remove a prerequisite edge (prerequisite_id -> skill_id) and bump the skill version."""
+    return svc.remove_prerequisite(agent_client=agent_client, skill_id=skill_id, prerequisite_id=prerequisite_id)
+
+
+def forge_create_exercise(
+    svc: ForgeService,
+    agent_client: AgentClient,
+    skill_id: Slug,
+    exercise_id: Slug,
+    kind: ExerciseKind,
+    prompt: Annotated[str, Field(min_length=1, max_length=8000)],
+    prompt_vi: Annotated[str, Field(max_length=8000)] | None = None,
+    difficulty: Annotated[int, Field(ge=1, le=5)] = 2,
+    expected_minutes: Annotated[int, Field(ge=1, le=240)] = 15,
+    runner: Annotated[str, Field(min_length=1, max_length=40)] = "manual",
+    starter_files: dict[str, LargeText] | None = None,
+    starter_code: LargeText | None = None,
+    file_allowlist: Annotated[list[str], Field(max_length=32)] | None = None,
+    public_tests: Annotated[list[dict[str, Any]], Field(max_length=100)] | None = None,
+    hidden_tests: Annotated[list[dict[str, Any]], Field(max_length=100)] | None = None,
+    reference_solution: dict[str, LargeText] | None = None,
+    negative_solution: dict[str, LargeText] | None = None,
+    hints: dict[str, Annotated[str, Field(max_length=8000)]] | None = None,
+    rubric_criteria: Annotated[list[str | dict[str, Any]], Field(max_length=50)] | None = None,
+    simulation_label: Annotated[str, Field(max_length=200)] | None = None,
+    limits: dict[str, int] | None = None,
+) -> Json:
+    """Create a validated exercise for a skill. Executable exercises require starter files, inline tests, and
+    reference_solution verified in FORGE's isolated runner; tests freeze by hash and updates create a new version."""
+    return svc.create_exercise(
+        agent_client=agent_client,
+        skill_id=skill_id,
+        exercise_id=exercise_id,
+        kind=kind,
+        prompt=prompt,
+        prompt_vi=prompt_vi,
+        difficulty=difficulty,
+        expected_minutes=expected_minutes,
+        runner=runner,
+        starter_files=starter_files,
+        starter_code=starter_code,
+        file_allowlist=file_allowlist,
+        public_tests=public_tests,
+        hidden_tests=hidden_tests,
+        reference_solution=reference_solution,
+        negative_solution=negative_solution,
+        hints=hints,
+        rubric_criteria=rubric_criteria,
+        simulation_label=simulation_label,
+        limits=limits,
+    )
+
+
+def forge_set_learning_objectives(
+    svc: ForgeService,
+    agent_client: AgentClient,
+    objectives: Annotated[list[dict[str, Any]], Field(max_length=50)],
+    session_id: str | None = None,
+) -> Json:
+    """Set learning objectives ({goal, skill_ids}) on the learner profile (default) or an active session."""
+    return svc.set_learning_objectives(agent_client=agent_client, objectives=objectives, session_id=session_id)
+
+
 # --- Projects ---------------------------------------------------------------------
 
 
 def forge_import_project(svc: ForgeService, agent_client: AgentClient, path: str,
-                         alias: str | None = None, ticket: str | None = None) -> Json:
+                         alias: Annotated[str, Field(min_length=1, max_length=120)] | None = None,
+                         ticket: Annotated[str, Field(max_length=8000)] | None = None) -> Json:
     """Import a local git repository read-only and propose project skills for learner approval."""
     return svc.add_project(path, alias=alias, ticket_text=ticket, agent_client=agent_client)
 
 
 def forge_refresh_project(svc: ForgeService, agent_client: AgentClient, project_id: str,
-                          ticket: str | None = None) -> Json:
+                          ticket: Annotated[str, Field(max_length=8000)] | None = None) -> Json:
     """Re-snapshot an imported project and refresh its proposed skills."""
     return svc.refresh_project(project_id, ticket_text=ticket, agent_client=agent_client)
 
@@ -100,9 +231,12 @@ def forge_approve_project_skill(svc: ForgeService, agent_client: AgentClient, pr
     return svc.approve_project_skill(project_id, project_skill_id, approved, agent_client=agent_client)
 
 
-def forge_record_decision(svc: ForgeService, agent_client: AgentClient, project_id: str, question: str,
-                          chosen_option: str, learner_rationale: str, alternatives: list[str] | None = None,
-                          ticket_id: str | None = None) -> Json:
+def forge_record_decision(svc: ForgeService, agent_client: AgentClient, project_id: str,
+                          question: Annotated[str, Field(min_length=1, max_length=2000)],
+                          chosen_option: Annotated[str, Field(min_length=1, max_length=2000)],
+                          learner_rationale: Annotated[str, Field(min_length=1, max_length=8000)],
+                          alternatives: Annotated[list[Annotated[str, Field(max_length=1000)]], Field(max_length=20)] | None = None,
+                          ticket_id: Annotated[str, Field(max_length=200)] | None = None) -> Json:
     """Record the learner's own design decision and rationale against the project's latest snapshot."""
     return svc.record_decision(project_id, question, chosen_option, learner_rationale,
                                alternatives=alternatives, ticket_id=ticket_id, agent_client=agent_client)
@@ -152,7 +286,7 @@ def forge_record_session_context(svc: ForgeService, agent_client: AgentClient, s
 def forge_start_attempt(svc: ForgeService, agent_client: AgentClient, exercise_version_id: str,
                         mode: AssistanceMode = AssistanceMode.PRACTICE, session_id: str | None = None,
                         self_attestation: SelfAttestation = SelfAttestation.UNKNOWN,
-                        assessment_kind: str = "practice") -> Json:
+                        assessment_kind: AssessmentKind = "practice") -> Json:
     """Start an attempt. Mode is fixed for its lifetime; independent attempts block hints until converted."""
     return svc.start_attempt(exercise_version_id, mode=mode, session_id=session_id,
                              self_attestation=self_attestation, assessment_kind=assessment_kind,
@@ -215,11 +349,18 @@ READ_ONLY_TOOLS: tuple[Callable[..., Json], ...] = (
     forge_get_session,
     forge_get_attempt,
     forge_list_evidence,
+    forge_list_activity,
+    forge_list_sessions,
     forge_get_project,
     forge_export_portfolio,
 )
 
 MUTATING_TOOLS: tuple[Callable[..., Json], ...] = (
+    forge_upsert_skill,
+    forge_add_prerequisite,
+    forge_remove_prerequisite,
+    forge_create_exercise,
+    forge_set_learning_objectives,
     forge_import_project,
     forge_refresh_project,
     forge_approve_project_skill,

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from forge_core.config import RunnerConfig
-from forge_core.domain.models import RunOutcome, VerificationKind
+from forge_core.domain.models import ExerciseVersion, RunOutcome, VerificationKind
 from forge_core.errors import QuarantineError, SecurityError, ValidationError
-from forge_core.learning.graph import CurriculumExercise
 from forge_core.runner.controller import (
     TRUSTED_TEMPLATES,
     TrustedTestController,
@@ -63,7 +63,7 @@ def _resolve_pack_target(pack_dir: Path, rel_path: str, label: str) -> Path:
 
 
 def _load_solution_files(
-    exercise: CurriculumExercise,
+    exercise: ExerciseVersion,
     pack_dir: Path,
     ref_path: str,
     label: str,
@@ -92,10 +92,13 @@ def _load_solution_files(
 
 
 def validate_exercise_quarantine(
-    exercise: CurriculumExercise,
-    pack_dir: Path,
+    exercise: ExerciseVersion,
+    pack_dir: Path | None,
     controller: TrustedTestController,
     config: RunnerConfig | None = None,
+    *,
+    solution_files: Mapping[str, str] | None = None,
+    negative_solution_files: Mapping[str, str] | None = None,
 ) -> QuarantineReport:
     """Validate schema, paths, trusted templates, reference pass, and negative failure (A19)."""
     cfg = config or RunnerConfig()
@@ -123,22 +126,42 @@ def validate_exercise_quarantine(
             f"Simulated exercise '{exercise.exercise_version_id}' requires non-empty simulation_label."
         )
 
+    validated_allowlist: list[str] = []
     for rel in exercise.file_allowlist:
         try:
-            validate_relative_path(rel)
+            validated_allowlist.append(str(validate_relative_path(rel)))
         except SecurityError as exc:
             raise QuarantineError(
                 f"Quarantine rejected unsafe file_allowlist entry {rel!r}: {exc}",
                 details={"exercise_version_id": exercise.exercise_version_id},
             ) from exc
-    if template != "manual" and not exercise.file_allowlist:
+    if template != "manual" and not validated_allowlist:
         raise QuarantineError(
             f"Executable exercise '{exercise.exercise_version_id}' requires non-empty file_allowlist."
         )
+    allowed_set = set(validated_allowlist)
+    for rel in exercise.starter_files:
+        try:
+            norm = str(validate_relative_path(rel))
+        except SecurityError as exc:
+            raise QuarantineError(
+                f"Quarantine rejected unsafe starter_files path {rel!r}: {exc}",
+                details={"exercise_version_id": exercise.exercise_version_id},
+            ) from exc
+        if allowed_set and norm not in allowed_set:
+            raise QuarantineError(
+                f"Quarantine rejected starter file {norm!r} outside file_allowlist.",
+                details={"exercise_version_id": exercise.exercise_version_id},
+            )
     checks.append("allowlist_paths_safe")
 
     for test_entry in [*exercise.public_tests, *exercise.protected_tests]:
         if isinstance(test_entry, str):
+            if pack_dir is None:
+                raise QuarantineError(
+                    f"Quarantine rejected external test file path {test_entry!r}; inline test cases are required.",
+                    details={"exercise_version_id": exercise.exercise_version_id},
+                )
             _resolve_pack_target(pack_dir, test_entry, "test_manifest")
 
     if template == "manual":
@@ -161,14 +184,24 @@ def validate_exercise_quarantine(
         ) from exc
     checks.append("test_manifest_valid")
 
-    if not exercise.solution_ref:
+    resolved_solution: dict[str, str] | None = None
+    if solution_files is not None:
+        resolved_solution = dict(solution_files)
+    elif exercise.reference_solution is not None:
+        resolved_solution = dict(exercise.reference_solution)
+    elif exercise.solution_ref:
+        if pack_dir is None:
+            raise QuarantineError(
+                f"Quarantine rejected solution_ref {exercise.solution_ref!r} without pack_dir."
+            )
+        resolved_solution = _load_solution_files(exercise, pack_dir, exercise.solution_ref, "solution_ref")
+    if not resolved_solution:
         raise QuarantineError(
-            f"Quarantine rejected executable exercise '{exercise.exercise_version_id}' without solution_ref."
+            f"Quarantine rejected executable exercise '{exercise.exercise_version_id}' without reference_solution or solution_ref."
         )
 
-    solution_files = _load_solution_files(exercise, pack_dir, exercise.solution_ref, "solution_ref")
     try:
-        ws_sol = controller.prepare(exercise, solution_files)
+        ws_sol = controller.prepare(exercise, resolved_solution)
     except (SecurityError, ValidationError) as exc:
         raise QuarantineError(
             f"Quarantine rejected solution workspace for '{exercise.exercise_version_id}': {exc}",
@@ -191,12 +224,16 @@ def validate_exercise_quarantine(
     checks.append("reference_solution_passed")
 
     neg_outcome: RunOutcome | None = None
-    if exercise.negative_solution_ref is not None:
-        neg_files = _load_solution_files(
-            exercise, pack_dir, exercise.negative_solution_ref, "negative_solution_ref"
-        )
+    resolved_negative: dict[str, str] | None = None
+    neg_ref = getattr(exercise, "negative_solution_ref", None)
+    if negative_solution_files is not None:
+        resolved_negative = dict(negative_solution_files)
+    elif neg_ref is not None and pack_dir is not None:
+        resolved_negative = _load_solution_files(exercise, pack_dir, neg_ref, "negative_solution_ref")
+
+    if resolved_negative is not None:
         try:
-            ws_neg = controller.prepare(exercise, neg_files)
+            ws_neg = controller.prepare(exercise, resolved_negative)
         except (SecurityError, ValidationError) as exc:
             raise QuarantineError(
                 f"Quarantine rejected negative solution workspace: {exc}",

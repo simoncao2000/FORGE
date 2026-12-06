@@ -1,1 +1,0 @@
-Block approval on three concrete defects: (1) path traversal / symlink escape risk if `solution_ref` or repo files aren't checked against root containment, (2) trusting `stdout` strings like `ALL TESTS PASSED` instead of trusted controller structured assertions, and (3) persisting or updating mastery state before verifying mandatory rubric items and independence/hint constraints.

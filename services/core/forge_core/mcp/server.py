@@ -18,9 +18,10 @@ from forge_core.services import ForgeService
 
 INSTRUCTIONS = (
     "FORGE is the learner's source of truth for progress, mastery, evidence, hints, and spaced review. "
-    "You teach; FORGE validates and decides. Read state before teaching, route every hint, submission, "
-    "and assessment through these tools, pass your agent_client slug on every mutating call, and leave a "
-    "context summary so another agent can resume. You cannot set mastery or claim verified execution."
+    "New installs start empty: author skills, prerequisites, exercises, and learning objectives through FORGE "
+    "tools from the learner's goals before teaching. You teach; FORGE validates and decides. Route every hint, "
+    "submission, and assessment through these tools, pass your agent_client slug on every mutating call, and "
+    "leave a context summary so another agent can resume. You cannot set mastery or fabricate verified execution."
 )
 
 

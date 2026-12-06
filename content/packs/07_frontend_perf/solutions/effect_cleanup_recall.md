@@ -1,1 +1,0 @@
-A React effect cleanup runs before the effect re-runs on dependency change and on component unmount. For async work, return a cleanup calling `AbortController.abort()` (or setting an effect-scoped `cancelled = true` flag) so late responses from superseded renders cannot call `setState` on stale closures or unmounted components.

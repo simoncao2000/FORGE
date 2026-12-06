@@ -1205,4 +1205,53 @@ describe("FORGE UI Accessibility & Workflow Conformance (A32)", () => {
       });
     });
   });
+
+  it("renders empty-curriculum Mission Home and Skill Atlas without crashing or inventing 0% bars", async () => {
+    const user = userEvent.setup();
+    const okJson = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const emptyFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/v1/health") return okJson({ status: "ok", version: "1.0.0", isolation_ready: true });
+      if (url === "/api/v1/session/bootstrap") {
+        return okJson({
+          csrf_token: "csrf-empty",
+          session_token: "sess-empty",
+          learner_initialized: true,
+        });
+      }
+      if (url === "/api/v1/settings") {
+        return okJson({
+          config: { learner: { timezone: "America/Chicago", locale: "en", explanation_locale: "en", daily_minutes: 60 } },
+        });
+      }
+      if (url === "/api/v1/projects") return okJson({ projects: [] });
+      if (url.startsWith("/api/v1/mission")) {
+        return okJson({
+          available_minutes: 60,
+          plan: { tasks: [], total_minutes: 0, note: "Empty" },
+          due_reviews: [],
+          recent_independent_evidence: [],
+          skills_needing_practice: [],
+          project_completion: { approved_skills: 0, mapped_skills: 0, demonstrated_mapped_skills: 0, fraction: null },
+          learning_progress: { total_skills: 0, assessed_skills: 0, unassessed_skills: 0, practicing_skills: 0, demonstrated_skills: 0, fraction: null },
+        });
+      }
+      if (url.startsWith("/api/v1/skills")) return okJson({ skills: [], tracks: [], edges: [] });
+      return okJson({});
+    });
+
+    vi.stubGlobal("fetch", emptyFetch);
+    render(<App />);
+
+    expect(await screen.findByText(/No skills yet/i)).toBeInTheDocument();
+    expect(screen.queryAllByRole("progressbar")).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "Skill Atlas" }));
+    expect(await screen.findByText(/No skills yet\. Ask your coding agent/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "PDFium / Systems" })).not.toBeInTheDocument();
+  });
 });

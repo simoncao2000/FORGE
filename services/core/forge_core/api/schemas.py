@@ -69,7 +69,7 @@ class AttemptCreateRequest(_StrictRequest):
     session_id: str | None = None
     self_attestation: SelfAttestation = SelfAttestation.UNKNOWN
     docs_policy: str = "none"
-    assessment_kind: str = "practice"
+    assessment_kind: Literal["diagnostic", "practice", "delayed_review", "interview"] = "practice"
 
 
 class AttemptDraftRequest(_StrictRequest):

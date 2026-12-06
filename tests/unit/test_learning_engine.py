@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -26,30 +25,34 @@ from forge_core.domain import (
     LearningEvent,
     MasteryLabel,
     MasteryView,
+    ObjectiveKind,
     Review,
     ReviewState,
     RubricItemResult,
     SelfAttestation,
     Skill,
+    SkillPrerequisite,
+    SkillVersion,
     VerificationKind,
 )
-from forge_core.errors import StateTransitionError, ValidationError
+from forge_core.errors import SecurityError, StateTransitionError, ValidationError
 from forge_core.learning import (
     DEFAULT_LIMITATIONS,
     EPSILON,
     CurriculumSkill,
     LearnerModel,
     Scheduler,
-    check_content_migration,
+    build_curriculum_graph,
     convert_attempt_to_assisted,
     effective_display_label,
     evaluate_learning_effectiveness,
     is_bkt_eligible,
-    load_curriculum,
     replay_learning_state,
     request_hint,
     reveal_solution,
+    validate_prerequisite_edge,
 )
+from forge_core.runner.controller import validate_relative_path
 
 
 def _skill(skill_id: str, *, prereqs: list[str] | None = None, is_practical: bool = True, version: int = 1) -> CurriculumSkill:
@@ -188,18 +191,13 @@ def test_property_curriculum_dag_acyclicity_and_cycle_rejection(
     dag: tuple[list[str], dict[str, list[str]]],
 ) -> None:
     nodes, prereqs = dag
-    skills = [
-        {
-            "skill_id": sid,
-            "version": 1,
-            "title": sid,
-            "description": sid,
-            "objectives": ["conceptual"],
-            "prerequisites": prereqs[sid],
-        }
+    skills = [_skill(sid) for sid in nodes]
+    edges = [
+        SkillPrerequisite(skill_id=sid, prerequisite_id=parent)
         for sid in nodes
+        for parent in prereqs[sid]
     ]
-    graph = load_curriculum([_pack_dict("pack.dag", skills, [])])
+    graph = build_curriculum_graph(skills, [], [], prerequisites=edges)
     pos = {sid: idx for idx, sid in enumerate(graph.topological_order)}
     assert set(pos) == set(nodes)
     for sid in nodes:
@@ -208,13 +206,12 @@ def test_property_curriculum_dag_acyclicity_and_cycle_rejection(
 
     # Introducing a back-edge from the earliest node to the latest node creates a cycle.
     if len(nodes) >= 2:
-        cyclic = [dict(s) for s in skills]
-        # Build chain edge so nodes[0] depends on nodes[-1] while nodes[-1] transitively depends on nodes[0].
+        cyclic_edges = list(edges)
         for idx in range(1, len(nodes)):
-            cyclic[idx]["prerequisites"] = sorted({*cyclic[idx]["prerequisites"], nodes[idx - 1]})
-        cyclic[0]["prerequisites"] = sorted({*cyclic[0]["prerequisites"], nodes[-1]})
+            cyclic_edges.append(SkillPrerequisite(skill_id=nodes[idx], prerequisite_id=nodes[idx - 1]))
+        cyclic_edges.append(SkillPrerequisite(skill_id=nodes[0], prerequisite_id=nodes[-1]))
         with pytest.raises(ValidationError, match="cycle"):
-            load_curriculum([_pack_dict("pack.cycle", cyclic, [])])
+            build_curriculum_graph(skills, [], [], prerequisites=cyclic_edges)
 
 
 @given(
@@ -362,76 +359,67 @@ def test_property_scheduler_respects_total_and_review_budgets(
 # ---------------------------------------------------------------------------
 
 
-def test_curriculum_pack_directory_parsing_all_fields_and_migration(tmp_path: Path) -> None:
-    pack_dir = tmp_path / "backend"
-    pack_dir.mkdir()
-    pack_v1 = {
-        "pack_id": "pack.backend",
-        "version": 1,
-        "title": "Backend",
-        "track": "backend",
-        "skills": [
-            {
-                "skill_id": "backend.sql",
-                "version": 1,
-                "title": "SQL",
-                "description": "Queries",
-                "objectives": ["conceptual", "implementation"],
-                "prerequisites": [],
-            },
-            {
-                "skill_id": "backend.rls",
-                "version": 1,
-                "title": "RLS",
-                "description": "Row level security",
-                "objectives": ["implementation", "debugging", "transfer"],
-                "prerequisites": ["backend.sql"],
-            },
-        ],
-        "exercises": [
-            {
-                "exercise_id": "rls-owner",
-                "version": 1,
-                "skill_id": "backend.rls",
-                "skill_version": 1,
-                "kind": "implementation",
-                "difficulty": 3,
-                "expected_minutes": 20,
-                "runner": "postgres-local",
-                "verification_kind": "simulated_environment",
-                "simulation_label": "Local Postgres RLS emulator",
-                "entry_command_template": "psql -f {file}",
-                "file_allowlist": ["policy.sql"],
-                "public_tests": ["tests/public.sql"],
-                "protected_tests": ["tests/protected.sql"],
-                "solution_ref": "solutions/owner.sql",
-                "negative_solution_ref": "solutions/bad_owner.sql",
-                "prompt": "Write an owner-only RLS policy",
-                "prompt_vi": "Viet chinh sach RLS chi cho phep chu so huu",
-            }
-        ],
-    }
-    (pack_dir / "pack.yaml").write_text(yaml.safe_dump(pack_v1), encoding="utf-8")
+def test_curriculum_graph_construction_and_latest_exercise_selection() -> None:
+    skills = [
+        Skill(skill_id="backend.sql", title="SQL", description="Queries", track="backend", current_version=1),
+        Skill(skill_id="backend.rls", title="RLS", description="Row level security", track="backend", current_version=1),
+    ]
+    versions = [
+        SkillVersion(
+            skill_version_id="backend.sql@1",
+            skill_id="backend.sql",
+            version=1,
+            objectives=[ObjectiveKind.CONCEPTUAL, ObjectiveKind.IMPLEMENTATION],
+            content_hash="h1",
+        ),
+        SkillVersion(
+            skill_version_id="backend.rls@1",
+            skill_id="backend.rls",
+            version=1,
+            objectives=[ObjectiveKind.IMPLEMENTATION, ObjectiveKind.DEBUGGING, ObjectiveKind.TRANSFER],
+            prerequisite_ids=["backend.sql"],
+            content_hash="h2",
+        ),
+    ]
+    ex_v1 = ExerciseVersion(
+        exercise_version_id="rls-owner@1",
+        exercise_id="rls-owner",
+        skill_id="backend.rls",
+        skill_version=1,
+        version=1,
+        kind=ExerciseKind.IMPLEMENTATION,
+        difficulty=3,
+        expected_minutes=20,
+        runner="postgres-local",
+        verification_kind=VerificationKind.SIMULATED_ENVIRONMENT,
+        simulation_label="Local Postgres RLS emulator",
+        entry_command_template="postgres_rls",
+        file_allowlist=["policy.sql"],
+        prompt="Write an owner-only RLS policy",
+        prompt_vi="Viet chinh sach RLS chi cho phep chu so huu",
+        fixture_hash="f1",
+        test_hash="t1",
+        rubric_hash="r1",
+    )
+    ex_v2 = ex_v1.model_copy(update={"exercise_version_id": "rls-owner@2", "version": 2, "test_hash": "t2"})
 
-    graph_v1 = load_curriculum(tmp_path)
-    assert graph_v1.topological_order == ["backend.sql", "backend.rls"]
-    ex = graph_v1.exercises["rls-owner@1"]
+    graph = build_curriculum_graph(
+        skills,
+        versions,
+        [ex_v1, ex_v2],
+        prerequisites=[SkillPrerequisite(skill_id="backend.rls", prerequisite_id="backend.sql")],
+    )
+    assert graph.topological_order == ["backend.sql", "backend.rls"]
+    assert list(graph.exercises) == ["rls-owner@2"]
+    ex = graph.exercises["rls-owner@2"]
     assert ex.runner == "postgres-local"
     assert ex.verification_kind == VerificationKind.SIMULATED_ENVIRONMENT
     assert ex.simulation_label == "Local Postgres RLS emulator"
-    assert ex.entry_command_template == "psql -f {file}"
     assert ex.file_allowlist == ["policy.sql"]
-    assert ex.public_tests == ["tests/public.sql"]
-    assert ex.protected_tests == ["tests/protected.sql"]
-    assert ex.solution_ref == "solutions/owner.sql"
-    assert ex.negative_solution_ref == "solutions/bad_owner.sql"
     assert ex.prompt_vi == "Viet chinh sach RLS chi cho phep chu so huu"
 
-    # Version bump triggers content migration detection.
-    pack_v2 = yaml.safe_load((pack_dir / "pack.yaml").read_text(encoding="utf-8"))
-    pack_v2["exercises"][0]["version"] = 2
-    graph_v2 = load_curriculum([pack_v2])
-    assert check_content_migration(graph_v1.versions, graph_v2) == {"backend.rls"}
+    order = validate_prerequisite_edge({"backend.sql", "backend.rls"}, [], "backend.rls", "backend.sql")
+    assert order == ["backend.sql", "backend.rls"]
 
 
 @pytest.mark.parametrize(
@@ -439,45 +427,26 @@ def test_curriculum_pack_directory_parsing_all_fields_and_migration(tmp_path: Pa
     ["../escape.py", "/etc/passwd", "C:rel.py", "C:\\win.py", "dir\\sub.py", ""],
 )
 def test_curriculum_rejects_unsafe_paths_and_missing_simulation_label(bad_path: str) -> None:
-    pack = _pack_dict(
-        "pack.bad",
-        [{"skill_id": "s1", "version": 1, "title": "S1", "description": "D", "objectives": ["implementation"]}],
-        [
-            {
-                "exercise_id": "ex1",
-                "version": 1,
-                "skill_id": "s1",
-                "skill_version": 1,
-                "kind": "implementation",
-                "difficulty": 1,
-                "expected_minutes": 10,
-                "prompt": "Solve",
-                "solution_ref": bad_path,
-            }
-        ],
-    )
-    with pytest.raises(ValidationError, match="unsafe pack path"):
-        load_curriculum([pack])
+    with pytest.raises(SecurityError):
+        validate_relative_path(bad_path)
 
-    sim_missing_label = _pack_dict(
-        "pack.sim",
-        [{"skill_id": "s1", "version": 1, "title": "S1", "description": "D", "objectives": ["implementation"]}],
-        [
-            {
-                "exercise_id": "ex1",
-                "version": 1,
-                "skill_id": "s1",
-                "skill_version": 1,
-                "kind": "implementation",
-                "difficulty": 1,
-                "expected_minutes": 10,
-                "prompt": "Solve",
-                "verification_kind": "simulated_environment",
-            }
-        ],
+    sim_missing_label = ExerciseVersion(
+        exercise_version_id="ex1@1",
+        exercise_id="ex1",
+        skill_id="s1",
+        skill_version=1,
+        version=1,
+        kind=ExerciseKind.IMPLEMENTATION,
+        difficulty=1,
+        expected_minutes=10,
+        prompt="Solve",
+        verification_kind=VerificationKind.SIMULATED_ENVIRONMENT,
+        fixture_hash="f",
+        test_hash="t",
+        rubric_hash="r",
     )
     with pytest.raises(ValidationError, match="simulation_label"):
-        load_curriculum([sim_missing_label])
+        build_curriculum_graph([_skill("s1")], [], [sim_missing_label])
 
 
 def test_bkt_validation_and_eligibility_filters() -> None:

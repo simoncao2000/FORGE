@@ -23,6 +23,11 @@ class EventType(StrEnum):
     DECISION_RECORDED = "DecisionRecorded"
     SNAPSHOT_IMPORTED = "SnapshotImported"
     DATA_DELETED = "DataDeleted"
+    SKILL_AUTHORED = "SkillAuthored"
+    PREREQUISITE_UPDATED = "PrerequisiteUpdated"
+    EXERCISE_AUTHORED = "ExerciseAuthored"
+    OBJECTIVES_UPDATED = "ObjectivesUpdated"
+    CONTENT_PURGED = "ContentPurged"
 
 
 class DomainEvent(BaseModel):

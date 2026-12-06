@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -12,6 +13,7 @@ from forge_core.domain.models import (
     AssistanceMode,
     Attempt,
     Decision,
+    ExerciseVersion,
     Grade,
     HintLevel,
     Learner,
@@ -49,6 +51,7 @@ class PortfolioClaim(BaseModel):
     statement: str
     evidence_ids: list[str] = Field(min_length=1)
     simulation_label: str | None = None
+    test_author: str | None = None
     verified: bool = False
 
 
@@ -169,7 +172,10 @@ def _render_markdown(
     ]
     if verified_claims:
         for c in verified_claims:
-            lines.append(f"- [{c.claim_id}] ({c.skill_id}) {c.statement} [evidence: {', '.join(c.evidence_ids)}]")
+            author_note = f" [test author: {c.test_author}]" if c.test_author else ""
+            lines.append(
+                f"- [{c.claim_id}] ({c.skill_id}){author_note} {c.statement} [evidence: {', '.join(c.evidence_ids)}]"
+            )
     else:
         lines.append("- None recorded.")
 
@@ -177,8 +183,9 @@ def _render_markdown(
     if simulated_claims:
         for c in simulated_claims:
             sim = c.simulation_label or "simulated_environment"
+            author_note = f" [test author: {c.test_author}]" if c.test_author else ""
             lines.append(
-                f"- [{c.claim_id}] ({c.skill_id}) [SIMULATED: {sim}] {c.statement} "
+                f"- [{c.claim_id}] ({c.skill_id}) [SIMULATED: {sim}]{author_note} {c.statement} "
                 f"[evidence: {', '.join(c.evidence_ids)}]"
             )
     else:
@@ -259,6 +266,7 @@ def export_portfolio_evidence(
     decisions: list[Decision],
     reviews: list[Review],
     events: list[LearningEvent],
+    exercises: Mapping[str, ExerciseVersion] | None = None,
     redact_secrets: bool = True,
     include_unverified: bool = False,
 ) -> PortfolioExport:
@@ -303,6 +311,10 @@ def export_portfolio_evidence(
             ev_ids.append(run.run_id)
         if grade is not None:
             ev_ids.append(grade.grade_id)
+        ex_obj = exercises.get(attempt.exercise_version_id) if exercises else None
+        test_author = (run.test_author if run and run.test_author else None) or (
+            ex_obj.author if ex_obj is not None else None
+        )
 
         if run is not None and run.verification_kind == VerificationKind.SIMULATED_ENVIRONMENT:
             sim_label = run.simulation_label or "simulated_environment"
@@ -320,6 +332,7 @@ def export_portfolio_evidence(
                         ),
                         evidence_ids=ev_ids,
                         simulation_label=sim_label,
+                        test_author=test_author,
                         verified=False,
                     )
                 )
@@ -337,6 +350,7 @@ def export_portfolio_evidence(
                             ),
                             evidence_ids=ev_ids,
                             simulation_label=sim_label,
+                            test_author=test_author,
                             verified=False,
                         )
                     )
@@ -360,6 +374,7 @@ def export_portfolio_evidence(
                         f"({run.passed_tests}/{run.total_tests} tests via {run.runner_identity})."
                     ),
                     evidence_ids=ev_ids,
+                    test_author=test_author,
                     verified=True,
                 )
             )

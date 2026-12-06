@@ -14,18 +14,6 @@ import type {
 } from "../types";
 import { computeDagLayout } from "../utils/dagLayout";
 
-const PACK_TRACK_FILTERS: Array<{ id: string; label: string; aliases: string[] }> = [
-  { id: "", label: "All tracks", aliases: [] },
-  { id: "fundamentals", label: "Fundamentals", aliases: ["fundamentals", "pack.fundamentals"] },
-  { id: "backend_supabase", label: "Backend / Supabase", aliases: ["backend_supabase", "backend", "pack.backend_supabase"] },
-  { id: "aws", label: "AWS", aliases: ["aws", "cloud", "pack.aws"] },
-  { id: "rust", label: "Rust", aliases: ["rust", "systems", "pack.rust"] },
-  { id: "pdfium_systems", label: "PDFium / Systems", aliases: ["pdfium_systems", "systems", "pack.pdfium_systems"] },
-  { id: "ml_llm", label: "ML / LLM", aliases: ["ml_llm", "ai_ml", "pack.ml_llm"] },
-  { id: "frontend_perf", label: "Frontend / Perf", aliases: ["frontend_perf", "frontend", "pack.frontend_perf"] },
-  { id: "interviews_ownership", label: "Interviews / Ownership", aliases: ["interviews_ownership", "interviews", "pack.interviews_ownership"] },
-];
-
 interface SkillAtlasProps {
   locale: ExplanationLocale;
   initialSelectedSkillId?: string;
@@ -111,19 +99,24 @@ export function SkillAtlas({
     };
   }, [selectedSkillId, refreshNonce]);
 
+  const trackFilters = useMemo(() => {
+    const seen = new Set<string>();
+    for (const skill of skills) {
+      if (skill.track) seen.add(skill.track);
+    }
+    return [
+      { id: "", label: "All tracks" },
+      ...Array.from(seen)
+        .sort((a, b) => a.localeCompare(b))
+        .map((track) => ({ id: track, label: track })),
+    ];
+  }, [skills]);
+
   const filteredSkills = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filterEntry = PACK_TRACK_FILTERS.find((f) => f.id === trackFilter);
     return skills.filter((skill) => {
-      if (trackFilter) {
-        const aliases = filterEntry?.aliases ?? [trackFilter];
-        const packMatches = aliases.some(
-          (a) =>
-            skill.track.toLowerCase() === a.toLowerCase() ||
-            skill.pack_id.toLowerCase() === a.toLowerCase() ||
-            skill.pack_id.toLowerCase().endsWith(`.${a.toLowerCase()}`),
-        );
-        if (!packMatches) return false;
+      if (trackFilter && skill.track.toLowerCase() !== trackFilter.toLowerCase()) {
+        return false;
       }
       if (q) {
         const haystack = `${skill.skill_id} ${skill.title} ${skill.description} ${skill.track}`.toLowerCase();
@@ -162,13 +155,13 @@ export function SkillAtlas({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter by ID, concept, or pack..."
+              placeholder="Filter by ID, concept, or track..."
             />
           </div>
         </div>
 
         <div className="track-filters" role="group" aria-label="Track filters">
-          {PACK_TRACK_FILTERS.map((f) => (
+          {trackFilters.map((f) => (
             <button
               key={f.id || "all"}
               type="button"
@@ -220,6 +213,10 @@ export function SkillAtlas({
 
             {loadingList ? (
               <p className="muted-text">Loading curriculum DAG...</p>
+            ) : skills.length === 0 ? (
+              <div className="empty-state">
+                No skills yet. Ask your coding agent to author skills and prerequisites for your learning goals.
+              </div>
             ) : dag.nodes.length === 0 ? (
               <div className="empty-state">No skills match the active search or track filter.</div>
             ) : (

@@ -1,1 +1,0 @@
-At any point, a value may have either any number of immutable references (`&T`) OR exactly one mutable reference (`&mut T`), never both simultaneously, and references must never outlive the referent (`'a`). Lifetime annotations in function signatures relate input reference lifetimes to output reference lifetimes so the borrow checker verifies no dangling pointers across callers.

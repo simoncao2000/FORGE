@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Mapping
-from typing import TypeVar, get_origin
+from typing import TypeVar, get_args, get_origin
 
 from pydantic import BaseModel
 
@@ -18,6 +18,7 @@ M = TypeVar("M", bound=BaseModel)
 _TABLES: dict[type[BaseModel], tuple[str, tuple[str, ...]]] = {
     models.Learner: ("learners", ("learner_id",)),
     models.Skill: ("skills", ("skill_id",)),
+    models.SkillPrerequisite: ("skill_prerequisites", ("skill_id", "prerequisite_id")),
     models.SkillVersion: ("skill_versions", ("skill_version_id",)),
     models.Project: ("projects", ("project_id",)),
     models.Snapshot: ("snapshots", ("snapshot_id",)),
@@ -36,12 +37,33 @@ _TABLES: dict[type[BaseModel], tuple[str, tuple[str, ...]]] = {
 
 _SUBMISSION_FIELDS = ("submission_content", "submission_hash", "mode")
 _PRE_SUBMISSION_STATES = {models.AttemptState.CREATED, models.AttemptState.ACTIVE}
+_FROZEN_EXERCISE_FIELDS = (
+    "skill_id",
+    "kind",
+    "runner",
+    "prompt",
+    "fixture_hash",
+    "test_hash",
+    "rubric_hash",
+    "file_allowlist",
+    "entry_command_template",
+    "starter_files",
+    "public_tests",
+    "protected_tests",
+    "reference_solution",
+)
+
+
+def _expects_json_container(annotation: object) -> bool:
+    if get_origin(annotation) in (list, dict):
+        return True
+    return any(get_origin(arg) in (list, dict) for arg in get_args(annotation))
 
 
 def _record(model: type[M], row: sqlite3.Row) -> M:
     data = dict(row)
     for field, info in model.model_fields.items():
-        if get_origin(info.annotation) in (list, dict) and isinstance(data.get(field), str):
+        if _expects_json_container(info.annotation) and isinstance(data.get(field), str):
             data[field] = json.loads(data[field])
     return model.model_validate(data)
 
@@ -83,6 +105,24 @@ def _upsert(conn: sqlite3.Connection, record: BaseModel, **scope: str) -> None:
             or record.submission_hash is not None
             or record.state not in _PRE_SUBMISSION_STATES | {models.AttemptState.ABANDONED}
         ))
+
+    if isinstance(record, models.ExerciseVersion):
+        previous_ex = conn.execute(
+            "SELECT * FROM exercise_versions WHERE exercise_version_id = ?",
+            (record.exercise_version_id,),
+        ).fetchone()
+        if previous_ex is not None:
+            has_attempt = conn.execute(
+                "SELECT 1 FROM attempts WHERE exercise_version_id = ? LIMIT 1",
+                (record.exercise_version_id,),
+            ).fetchone()
+            if has_attempt is not None and any(
+                data[field] != previous_ex[field] for field in _FROZEN_EXERCISE_FIELDS
+            ):
+                raise StateTransitionError(
+                    f"Exercise '{record.exercise_version_id}' already has attempts and cannot be edited; "
+                    "create a new exercise version instead."
+                )
 
     _upsert_row(conn, table, keys, data | scope)
 

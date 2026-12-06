@@ -150,6 +150,18 @@ class RubricItemResult(BaseModel):
     citations: list[Citation] = Field(default_factory=list)
 
 
+class ContentOrigin(StrEnum):
+    AGENT = "agent"
+    LEGACY_PACK = "legacy_pack"
+
+
+class LearningObjective(BaseModel):
+    goal: str
+    skill_ids: list[str] = Field(default_factory=list)
+    author: str | None = None
+    updated_at: str = ""
+
+
 class Learner(BaseModel):
     learner_id: str
     locale: str = "en"
@@ -157,17 +169,30 @@ class Learner(BaseModel):
     timezone: str = "America/Chicago"
     goals: list[str] = Field(default_factory=list)
     preferences: dict[str, Any] = Field(default_factory=dict)
+    learning_objectives: list[LearningObjective] = Field(default_factory=list)
     created_at: str
 
 
 class Skill(BaseModel):
     skill_id: str
-    pack_id: str
+    pack_id: str = ""
     title: str
     description: str
     track: str
     current_version: int = 1
     is_practical: bool = True
+    difficulty: int = Field(default=2, ge=1, le=5)
+    origin: ContentOrigin = ContentOrigin.LEGACY_PACK
+    author: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class SkillPrerequisite(BaseModel):
+    skill_id: str
+    prerequisite_id: str
+    author: str | None = None
+    created_at: str = ""
 
 
 class SkillVersion(BaseModel):
@@ -237,6 +262,16 @@ class ExerciseVersion(BaseModel):
     is_diagnostic: bool = False
     is_transfer: bool = False
     is_recall: bool = False
+    origin: ContentOrigin = ContentOrigin.LEGACY_PACK
+    author: str | None = None
+    file_allowlist: list[str] = Field(default_factory=list)
+    entry_command_template: str | None = None
+    limits: dict[str, int] = Field(default_factory=dict)
+    starter_files: dict[str, str] = Field(default_factory=dict)
+    public_tests: list[str | dict[str, Any]] = Field(default_factory=list)
+    protected_tests: list[str | dict[str, Any]] = Field(default_factory=list)
+    reference_solution: dict[str, str] | None = None
+    created_at: str = ""
 
 
 class Session(BaseModel):
@@ -252,6 +287,7 @@ class Session(BaseModel):
     completed_at: str | None = None
     agent_client: str | None = None
     context_summary: str = ""
+    learning_objectives: list[LearningObjective] = Field(default_factory=list)
 
 
 class Attempt(BaseModel):
@@ -294,6 +330,7 @@ class Run(BaseModel):
     stderr_excerpt: str = ""
     elapsed_ms: int = 0
     created_at: str
+    test_author: str | None = None
 
 
 class Grade(BaseModel):

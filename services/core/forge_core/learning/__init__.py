@@ -13,8 +13,9 @@ from forge_core.learning.graph import (
     CurriculumExercise,
     CurriculumGraph,
     CurriculumSkill,
-    check_content_migration,
-    load_curriculum,
+    build_curriculum_graph,
+    compute_content_hash,
+    validate_prerequisite_edge,
 )
 from forge_core.learning.mastery import effective_display_label, replay_learning_state
 from forge_core.learning.ml_lab import MLLabResult, compute_bkt_trace, run_ml_learning_lab
@@ -35,13 +36,13 @@ __all__ = [
     "Recommendation",
     "Scheduler",
     "SkillEvaluationSummary",
-    "check_content_migration",
+    "build_curriculum_graph",
+    "compute_content_hash",
     "compute_bkt_trace",
     "convert_attempt_to_assisted",
     "effective_display_label",
     "evaluate_learning_effectiveness",
     "is_bkt_eligible",
-    "load_curriculum",
     "replay_learning_state",
     "request_hint",
     "reveal_solution",
@@ -49,4 +50,5 @@ __all__ = [
     "run_ml_learning_lab",
     "schedule_review",
     "utc",
+    "validate_prerequisite_edge",
 ]

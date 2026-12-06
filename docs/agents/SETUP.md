@@ -1,6 +1,6 @@
 # Connect a coding agent to FORGE
 
-FORGE runs as a local stdio MCP server: `forge mcp`. Your agent teaches; FORGE stores progress, hints, evidence, mastery and reviews in `FORGE_HOME` (default `~/.forge`; `%LOCALAPPDATA%\forge` on Windows). FORGE has no built-in LLM integration, so it needs no model credentials or configuration.
+FORGE runs as a local stdio MCP server: `forge mcp`. New installs start empty (`0` skills, `0` exercises). Your agent diagnoses goals, authors skills, prerequisites, exercises, and learning objectives through FORGE tools, and teaches; FORGE validates and stores progress, hints, evidence, mastery, and reviews in `FORGE_HOME` (default `~/.forge`; `%LOCALAPPDATA%\forge` on Windows). FORGE has no built-in LLM integration, so it needs no model credentials or configuration.
 
 One-time prerequisites:
 
@@ -69,7 +69,7 @@ Copy the skill to `~/.gemini/antigravity/skills/forge/SKILL.md`. The Antigravity
 
 ## Any other MCP client — documented, not verified
 
-Configure a stdio server with command `FORGE` and argument `mcp` (or `python -m forge_core.mcp` with `services/core` on `PYTHONPATH`). The server advertises 24 `forge_*` tools with JSON schemas and usage instructions. The protocol path itself is covered by `tests/integration/test_mcp_stdio.py`, which drives the server over real stdio with the official MCP client.
+Configure a stdio server with command `FORGE` and argument `mcp` (or `python -m forge_core.mcp` with `services/core` on `PYTHONPATH`). The server advertises 31 `forge_*` tools with JSON schemas and usage instructions. The protocol path itself is covered by `tests/integration/test_mcp_stdio.py`, which drives the server over real stdio with the official MCP client.
 
 ## CLI-only fallback — verified locally
 
@@ -77,12 +77,13 @@ Agents without MCP can call the same tools through the shell:
 
 ```bash
 forge tool                                                  # list tools
+forge tool forge_upsert_skill agent_client=my-agent skill_id=go.context title="Go Context" description="Deadlines and cancellation" track=go
 forge tool forge_get_mission minutes=30
-forge tool forge_start_session agent_client=my-agent topic=backend.transactions.isolation
+forge tool forge_start_session agent_client=my-agent topic=go.context
 forge tool forge_request_hint agent_client=my-agent attempt_id=att-123 level=H1
 ```
 
-Values parse as JSON when valid (`budget_minutes=20`, `criteria='[{"criterion_id":"c1","passed":true}]'`), otherwise as strings. Output is JSON. Exit codes: 0 success, 1 FORGE rejected the call, 2 invalid arguments.
+String-typed parameters keep their literal text (`context_summary=42` stays `"42"`); structured/typed parameters parse as JSON (`budget_minutes=20`, `criteria='[{"criterion_id":"c1","passed":true}]'`). Output is JSON. Exit codes: 0 success, 1 FORGE rejected the call, 2 invalid arguments.
 
 ## Companion web dashboard
 

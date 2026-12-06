@@ -39,6 +39,7 @@ export function Activity() {
 
   const loadFirst = useCallback(async () => {
     const mine = ++epoch.current;
+    loadingMore.current = false;
     try {
       const res = await forgeApi.getActivity({ limit: PAGE });
       if (mine !== epoch.current) return;
@@ -55,15 +56,21 @@ export function Activity() {
 
   useEffect(() => {
     void loadFirst();
+    // Invalidate in-flight loads and polls on unmount.
+    return () => {
+      epoch.current++;
+    };
   }, [loadFirst]);
 
   // Poll for new rows only while the tab is visible.
   useEffect(() => {
     const id = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
+      const mine = epoch.current;
       forgeApi
         .getActivity({ since: newestSeq.current, limit: PAGE })
         .then((res) => {
+          if (mine !== epoch.current) return;
           // More rows than one page arrived: the gap is unknown, so start over.
           if (res.has_more) return void loadFirst();
           if (res.items.length === 0) return;
@@ -90,7 +97,7 @@ export function Activity() {
     } catch (e) {
       if (mine === epoch.current) setMoreError(errorMessage(e));
     } finally {
-      loadingMore.current = false;
+      if (mine === epoch.current) loadingMore.current = false;
     }
   };
 

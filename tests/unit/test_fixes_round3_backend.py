@@ -18,7 +18,7 @@ from test_curriculum_integrity_fixes import _run, _svc_with_skill
 
 VACUOUS_CASE = {"id": "c1", "input_json": {"x": 1}, "expected_json": None}
 REFERENCE = {"solution.py": "def solve(x):\n    pass\n"}
-BROKEN = "raise RuntimeError()"
+BROKEN = "def solve(x):\n    return -1  # wrong\n"
 
 
 def _agent_exercise(allowlist: list[str], starter: dict[str, str]) -> CurriculumExercise:
@@ -58,7 +58,8 @@ def _entry_running_controller(monkeypatch: pytest.MonkeyPatch) -> tuple[TrustedT
 
     def run(ws: Any, ex: Any, *, attempt_id: str, **_kw: object) -> Any:
         text = (ws.workspace_dir / ws.entry_file).read_text(encoding="utf-8")
-        return _run(RunOutcome.RUNTIME_ERROR if "raise" in text else RunOutcome.PASSED, ex, attempt_id)
+        wrong = "wrong" in text or "return None" in text
+        return _run(RunOutcome.FAILED_ASSERTIONS if wrong else RunOutcome.PASSED, ex, attempt_id)
 
     monkeypatch.setattr(controller, "prepare", prepare)
     monkeypatch.setattr(controller, "run", run)
@@ -83,7 +84,7 @@ def test_quarantine_cleans_up_workspaces(monkeypatch: pytest.MonkeyPatch) -> Non
     ex = _agent_exercise(["solution.py"], {"solution.py": BROKEN})
     controller, workspaces = _entry_running_controller(monkeypatch)
     validate_exercise_quarantine(ex, None, controller, RunnerConfig(), solution_files=REFERENCE)
-    assert len(workspaces) == 2
+    assert len(workspaces) == 3
     assert not any(path.exists() for path in workspaces)
 
 
@@ -126,6 +127,7 @@ def _legacy_svc(tmp_path: Path) -> ForgeService:
     _insert_legacy(svc, "old-transfer@1", "transfer", starter="diff --git")
     _insert_legacy(svc, "old-impl@1", "implementation", allowlist='["solution.py"]')
     _insert_legacy(svc, "old-explain@1", "short_explanation")
+    _insert_legacy(svc, "old-blank@1", "short_explanation", starter="")
     with svc.db.transaction() as conn:
         conn.execute("DELETE FROM schema_migrations WHERE filename LIKE '008%'")
     svc.db.migrate()
@@ -141,6 +143,8 @@ def test_migration_008_marks_downgraded_legacy(tmp_path: Path) -> None:
     assert status["old-transfer@1"] == "downgraded_legacy"
     assert status["old-impl@1"] == "downgraded_legacy"
     assert status["old-explain@1"] == "validated"
+    # Legacy manual exercises stored '' as starter_code; an empty starter is not code.
+    assert svc._resolve_exercise("old-blank@1").quarantine_status == "validated"
 
 
 def test_downgraded_legacy_excluded_from_session_and_interview(tmp_path: Path) -> None:

@@ -37,7 +37,7 @@ from forge_core.services import ForgeService
 
 def _passing_run(ws: object, ex: ExerciseVersion, *, attempt_id: str, **_kw: object) -> Run:
     # An unsolved starter must fail (quarantine requires a negative case); anything else passes.
-    unsolved = bool(ex.starter_files) and ws == dict(ex.starter_files)
+    unsolved = bool(ex.starter_files) and (ws == dict(ex.starter_files) or any("return None" in t for t in ws.values()))  # type: ignore[attr-defined]
     return Run(
         run_id=f"run-{attempt_id}",
         attempt_id=attempt_id,

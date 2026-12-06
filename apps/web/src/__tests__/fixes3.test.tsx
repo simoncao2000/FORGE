@@ -42,6 +42,46 @@ describe("activity epoch (B1)", () => {
     await act(async () => { release({ items: [item(1)], has_more: false, next_before: null }); });
     expect(screen.queryByText(/s1\b/)).toBeNull();
   });
+
+  it("drops a poll result that resolves after the list was reloaded", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let release: (v: unknown) => void = () => undefined;
+    const slowPoll = new Promise((r) => { release = r; });
+    let polls = 0;
+    let firsts = 0;
+    vi.spyOn(forgeApi, "getActivity").mockImplementation((async (p?: { before?: number; since?: number }) => {
+      if (p?.since !== undefined) {
+        polls += 1;
+        return polls === 1 ? slowPoll : { items: [item(8)], has_more: true, next_before: 8 };
+      }
+      firsts += 1;
+      return firsts === 1
+        ? { items: [item(5)], has_more: false, next_before: null }
+        : { items: [item(9)], has_more: false, next_before: null };
+    }) as never);
+    render(<Activity />);
+    await screen.findByText(/s5/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+    await screen.findByText(/s9/);
+    await act(async () => { release({ items: [item(7)], has_more: false, next_before: null }); });
+    expect(screen.queryByText(/s7\b/)).toBeNull();
+  });
+
+  it("ignores a poll that resolves after unmount", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let release: (v: unknown) => void = () => undefined;
+    const slowPoll = new Promise((r) => { release = r; });
+    vi.spyOn(forgeApi, "getActivity").mockImplementation((async (p?: { since?: number }) =>
+      p?.since !== undefined ? slowPoll : { items: [item(5)], has_more: false, next_before: null }) as never);
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { unmount } = render(<Activity />);
+    await screen.findByText(/s5/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+    unmount();
+    await act(async () => { release({ items: [item(7)], has_more: false, next_before: null }); });
+    expect(err).not.toHaveBeenCalled();
+  });
 });
 
 describe("useAsync failed key switch (B2)", () => {

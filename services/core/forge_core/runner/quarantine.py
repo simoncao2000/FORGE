@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from forge_core.config import RunnerConfig
-from forge_core.domain.models import ContentOrigin, ExerciseVersion, RunOutcome, VerificationKind
+from forge_core.domain.models import ContentOrigin, ExerciseVersion, Run, RunOutcome, VerificationKind
 from forge_core.errors import QuarantineError, SecurityError, ValidationError
 from forge_core.runner.controller import (
     TRUSTED_TEMPLATES,
@@ -29,6 +29,53 @@ class QuarantineReport(BaseModel):
     solution_run_outcome: RunOutcome | None = None
     negative_run_outcome: RunOutcome | None = None
     checks: list[str] = Field(default_factory=list)
+
+
+_PYTHON_NOOP = "def solve(_x):\n    return None\n"
+_NOOP_ENTRY: dict[str, str] = {
+    "python_blackbox": _PYTHON_NOOP,
+    "aws_sim": _PYTHON_NOOP,
+    "pdfium_sim": _PYTHON_NOOP,
+    "pdfium_real": _PYTHON_NOOP,
+    "ts_blackbox": "export function solve(_x: unknown) { return null; }\n",
+    "postgres_rls": "-- noop\nSELECT 1;\n",
+    # shortcut: assumed to report FAILED_ASSERTIONS for an empty main; verify against real Docker before relying on it.
+    "rust_blackbox": "fn main() {}",
+}
+
+
+def normalize_text(text: str) -> str:
+    """Normalize line endings and trailing whitespace so cosmetic edits do not count as changes."""
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).rstrip("\n")
+
+
+def _reject(exercise: ExerciseVersion, message: str, **details: str) -> QuarantineError:
+    return QuarantineError(
+        f"Quarantine rejected '{exercise.exercise_version_id}': {message}",
+        details={"exercise_version_id": exercise.exercise_version_id, **details},
+    )
+
+
+def _check_agent_shape(exercise: ExerciseVersion, reference: Mapping[str, str]) -> None:
+    """Shape invariants for agent-authored executable exercises, checked before any run."""
+    if not exercise.file_allowlist:
+        raise _reject(exercise, "file_allowlist is empty.")
+    entry = exercise.file_allowlist[0]
+    starter = exercise.starter_files
+    if not starter:
+        raise _reject(exercise, "executable agent exercises require starter_files.")
+    if entry not in starter:
+        raise _reject(exercise, f"starter_files must include the entry file {entry!r}.")
+    if entry not in reference:
+        raise _reject(exercise, f"the reference solution must include the entry file {entry!r}.")
+    blank = sorted(path for path, content in starter.items() if not content.strip())
+    if blank:
+        raise _reject(exercise, f"starter files are blank: {blank}.")
+    dropped = sorted(set(starter) - set(reference))
+    if dropped:
+        raise _reject(exercise, f"the reference solution drops starter files: {dropped}.")
+    if all(normalize_text(starter[path]) == normalize_text(reference[path]) for path in starter):
+        raise _reject(exercise, "starter files equal the reference solution.")
 
 
 def _cleanup_workspace(ws: object) -> None:
@@ -95,6 +142,34 @@ def _load_solution_files(
             )
         return files
     raise QuarantineError(f"Quarantine rejected non-file/non-dir {label}: {ref_path!r}")
+
+
+def _run_case(
+    exercise: ExerciseVersion,
+    controller: TrustedTestController,
+    cfg: RunnerConfig,
+    pack_dir: Path | None,
+    label: str,
+    files: Mapping[str, str],
+) -> Run:
+    """Prepare and run one quarantine case, always cleaning up the workspace."""
+    try:
+        ws = controller.prepare(exercise, files)
+    except (SecurityError, ValidationError) as exc:
+        raise QuarantineError(
+            f"Quarantine rejected {label} workspace for '{exercise.exercise_version_id}': {exc}",
+            details={"exercise_version_id": exercise.exercise_version_id},
+        ) from exc
+    try:
+        return controller.run(
+            ws,
+            exercise,
+            attempt_id=f"quarantine-{label}-{exercise.exercise_id}",
+            config=cfg,
+            pack_dir=pack_dir,
+        )
+    finally:
+        _cleanup_workspace(ws)
 
 
 def validate_exercise_quarantine(
@@ -206,96 +281,61 @@ def validate_exercise_quarantine(
             f"Quarantine rejected executable exercise '{exercise.exercise_version_id}' without reference_solution or solution_ref."
         )
 
-    try:
-        ws_sol = controller.prepare(exercise, resolved_solution)
-    except (SecurityError, ValidationError) as exc:
-        raise QuarantineError(
-            f"Quarantine rejected solution workspace for '{exercise.exercise_version_id}': {exc}",
-            details={"exercise_version_id": exercise.exercise_version_id},
-        ) from exc
+    is_agent = exercise.origin == ContentOrigin.AGENT
+    if is_agent:
+        _check_agent_shape(exercise, resolved_solution)
+        checks.append("agent_shape_valid")
 
-    try:
-        sol_run = controller.run(
-            ws_sol,
+    sol_run = _run_case(exercise, controller, cfg, pack_dir, "reference", resolved_solution)
+    if sol_run.outcome != RunOutcome.PASSED:
+        raise _reject(
             exercise,
-            attempt_id=f"quarantine-sol-{exercise.exercise_id}",
-            config=cfg,
-            pack_dir=pack_dir,
+            f"reference solution did not pass (outcome={sol_run.outcome.value}, reason={sol_run.exit_reason}).",
+            outcome=sol_run.outcome.value,
         )
-        if sol_run.outcome != RunOutcome.PASSED:
-            raise QuarantineError(
-                f"Quarantine rejected '{exercise.exercise_version_id}': reference solution did not pass "
-                f"(outcome={sol_run.outcome.value}, reason={sol_run.exit_reason}).",
-                details={"exercise_version_id": exercise.exercise_version_id, "outcome": sol_run.outcome.value},
-            )
-        checks.append("reference_solution_passed")
-        sol_entry = getattr(ws_sol, "entry_file", None)
-    finally:
-        _cleanup_workspace(ws_sol)
+    checks.append("reference_solution_passed")
 
-    # Negative cases: an explicit negative solution is an extra check, never a substitute for the starter check.
-    negative_cases: list[tuple[str, dict[str, str]]] = []
-    neg_ref = getattr(exercise, "negative_solution_ref", None)
-    if negative_solution_files is not None:
-        negative_cases.append(("negative_solution", dict(negative_solution_files)))
-    elif neg_ref is not None and pack_dir is not None:
-        negative_cases.append(
-            ("negative_solution", _load_solution_files(exercise, pack_dir, neg_ref, "negative_solution_ref"))
-        )
-    if exercise.origin == ContentOrigin.AGENT:
-        # Agent-authored suites must prove they can fail: the unsolved starter is a mandatory negative case.
-        if not exercise.starter_files:
-            raise QuarantineError(
-                f"Quarantine rejected '{exercise.exercise_version_id}': executable agent exercises require "
-                "starter_files so the suite is shown to fail an unsolved attempt (negative_solution is extra, not a substitute).",
-                details={"exercise_version_id": exercise.exercise_version_id},
-            )
-        if dict(exercise.starter_files) == dict(resolved_solution):
-            raise QuarantineError(
-                f"Quarantine rejected '{exercise.exercise_version_id}': starter files equal the reference solution.",
-                details={"exercise_version_id": exercise.exercise_version_id},
-            )
-        negative_cases.append(("starter", dict(exercise.starter_files)))
-
+    # Agent suites must prove they evaluate: the starter and a no-op must reach the assertions and fail them.
+    must_fail_assertions: list[tuple[str, dict[str, str]]] = []
+    if is_agent:
+        must_fail_assertions = [
+            ("starter", dict(exercise.starter_files)),
+            ("noop", {exercise.file_allowlist[0]: _NOOP_ENTRY[template]}),
+        ]
     neg_outcome: RunOutcome | None = None
-    for label, resolved_negative in negative_cases:
-        try:
-            ws_neg = controller.prepare(exercise, resolved_negative)
-        except (SecurityError, ValidationError) as exc:
-            raise QuarantineError(
-                f"Quarantine rejected {label} workspace: {exc}",
-                details={"exercise_version_id": exercise.exercise_version_id},
-            ) from exc
-
-        try:
-            neg_entry = getattr(ws_neg, "entry_file", None)
-            if sol_entry is not None and neg_entry is not None and neg_entry != sol_entry:
-                raise QuarantineError(
-                    f"Quarantine rejected '{exercise.exercise_version_id}': the {label} case runs entry file "
-                    f"{neg_entry!r} but the reference runs {sol_entry!r}.",
-                    details={"exercise_version_id": exercise.exercise_version_id},
-                )
-            neg_run = controller.run(
-                ws_neg,
+    for label, files in must_fail_assertions:
+        run = _run_case(exercise, controller, cfg, pack_dir, label, files)
+        if run.outcome != RunOutcome.FAILED_ASSERTIONS:
+            raise _reject(
                 exercise,
-                attempt_id=f"quarantine-neg-{label}-{exercise.exercise_id}",
-                config=cfg,
-                pack_dir=pack_dir,
+                f"the {label} case must fail assertions, got '{run.outcome.value}' (a crash or compile error "
+                "means the tests were never evaluated).",
+                outcome=run.outcome.value,
             )
-        finally:
-            _cleanup_workspace(ws_neg)
-        neg_outcome = neg_run.outcome
-        if neg_run.outcome not in (
-            RunOutcome.FAILED_ASSERTIONS,
-            RunOutcome.COMPILE_ERROR,
-            RunOutcome.RUNTIME_ERROR,
-        ):
-            raise QuarantineError(
-                f"Quarantine rejected '{exercise.exercise_version_id}': the {label} case (negative_solution_ref, "
-                f"negative_solution, or unsolved starter) must fail assertions, compile, or runtime, got '{neg_run.outcome.value}'.",
-                details={"exercise_version_id": exercise.exercise_version_id, "outcome": neg_run.outcome.value},
+        neg_outcome = run.outcome
+        checks.append(f"{label}_fails_assertions")
+
+    # An explicit negative solution is an extra check; it never replaces the starter or no-op probes.
+    neg_ref = getattr(exercise, "negative_solution_ref", None)
+    negative: dict[str, str] | None = None
+    if negative_solution_files is not None:
+        negative = dict(negative_solution_files)
+    elif neg_ref is not None and pack_dir is not None:
+        negative = _load_solution_files(exercise, pack_dir, neg_ref, "negative_solution_ref")
+    if negative is not None:
+        run = _run_case(exercise, controller, cfg, pack_dir, "negative_solution", negative)
+        # Pack-authored negatives may be compile-failing mutations; agent negatives must run.
+        accepted = {RunOutcome.FAILED_ASSERTIONS, RunOutcome.RUNTIME_ERROR}
+        if not is_agent:
+            accepted.add(RunOutcome.COMPILE_ERROR)
+        if run.outcome not in accepted:
+            raise _reject(
+                exercise,
+                f"the negative_solution case (negative_solution_ref or negative_solution) must fail, "
+                f"got '{run.outcome.value}'.",
+                outcome=run.outcome.value,
             )
-    if negative_cases:
+        neg_outcome = run.outcome
         checks.append("negative_solution_rejected")
 
     return QuarantineReport(

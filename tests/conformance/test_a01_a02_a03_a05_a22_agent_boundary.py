@@ -295,7 +295,7 @@ def test_a22_agent_judgment_cannot_claim_or_override_verification(
 
     # Tests decide executable work: an agent cannot replace a runner-decided grade.
     def _passing_quarantine(_ws: object, _ex: object, *, attempt_id: str, **_kw: object) -> Run:
-        unsolved = bool(_ex.starter_files) and _ws == dict(_ex.starter_files)  # type: ignore[attr-defined]
+        unsolved = bool(_ex.starter_files) and (_ws == dict(_ex.starter_files) or any("return None" in t for t in _ws.values()))  # type: ignore[attr-defined,union-attr]
         return Run(
             run_id="run-q", attempt_id=attempt_id, runner_identity="fake", fixture_version="f1",
             suite_version="s1", verification_kind=VerificationKind.VERIFIED_EXECUTION,

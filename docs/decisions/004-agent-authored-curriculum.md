@@ -45,3 +45,17 @@ FORGE originally shipped 8 preloaded YAML curriculum packs (`content/packs/`, 50
 - **Downgraded legacy exercises** carry the explicit marker `quarantine_status='downgraded_legacy'` (migration 008: `origin='legacy_pack'`, `runner='manual'`, and an executable kind or non-null `starter_code`). They are excluded from scheduler, mission, and interview selection but stay resolvable for open attempts.
 - **Caps.** Each hidden/public test case is limited to 64 KiB and `file_allowlist` to 32 entries.
 - **Entry file is `file_allowlist[0]`.** `controller.prepare` rejects an executable workspace that lacks it, so the reference, the starter, and every submission run the same entry file. Quarantine also asserts the starter/negative run uses the reference's entry file, and always removes its temporary workspaces.
+
+## Quarantine invariants (round 4)
+
+Quarantine used to treat "the starter crashed" as proof that the tests discriminate. It now enforces these invariants for every agent-authored executable exercise, on every runner:
+
+1. **Shape**, checked at `create_exercise` before any run: `file_allowlist` is non-empty; `allowlist[0]` (the entry file) is in both `starter_files` and the reference; every starter file is non-blank after `strip()`; the reference includes every starter file; starter and reference differ in at least one shared file (line endings and trailing whitespace ignored).
+2. **Starter overlay.** `controller.prepare` always materializes `starter_files` overlaid with the submitted files. A submission can change or add allowlisted files but never delete a starter file. Quarantine's reference run uses the same overlay, so both sides see the same file set.
+3. **The starter must fail on assertions** (`FAILED_ASSERTIONS`). `RUNTIME_ERROR` or `COMPILE_ERROR` does not count: the tests were never evaluated.
+4. **A no-op probe must fail on assertions.** The starter overlay with the entry file replaced by a runner-specific no-op (`python_blackbox`/`aws_sim`/`pdfium_*`: `def solve(_x): return None`; `ts_blackbox`: `export function solve(_x: unknown) { return null; }`; `postgres_rls`: `-- noop` + `SELECT 1;`; `rust_blackbox`: `fn main() {}`) must give `FAILED_ASSERTIONS`. This catches vacuous suites such as `expected_json: null`. The Rust no-op outcome is unverified without Docker; if the runner reports a different outcome it will be rejected and the probe must be adjusted.
+5. **`negative_solution` is an extra check** (must give `FAILED_ASSERTIONS` or `RUNTIME_ERROR`); it never replaces 3 or 4.
+6. `_equals_starter` at submit time stays as a cheap early reject.
+
+Migration 008 now marks only legacy exercises with a non-blank `starter_code` (`TRIM(COALESCE(starter_code, '')) != ''`); legacy manual exercises stored `''`.
+

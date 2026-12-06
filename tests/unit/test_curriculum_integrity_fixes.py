@@ -43,10 +43,11 @@ def _install_fake_runner(svc: ForgeService, monkeypatch: pytest.MonkeyPatch, *, 
 
     def run(ws: Any, ex: ExerciseVersion, *, attempt_id: str, **_kw: object) -> Run:
         starter_like = ws is not None and dict(ws) == dict(ex.starter_files)
-        outcome = RunOutcome.FAILED_ASSERTIONS if (starter_like and not vacuous) else RunOutcome.PASSED
+        noop_like = any("return None" in text for text in dict(ws).values())
+        outcome = RunOutcome.FAILED_ASSERTIONS if ((starter_like or noop_like) and not vacuous) else RunOutcome.PASSED
         return _run(outcome, ex, attempt_id)
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files: dict(files))
+    monkeypatch.setattr(svc.controller, "prepare", lambda ex, files: {**ex.starter_files, **files})
     monkeypatch.setattr(svc.controller, "run", run)
 
 

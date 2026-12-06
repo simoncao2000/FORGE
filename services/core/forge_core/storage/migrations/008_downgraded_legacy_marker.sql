@@ -5,4 +5,4 @@ UPDATE exercise_versions
 SET quarantine_status = 'downgraded_legacy'
 WHERE origin = 'legacy_pack'
   AND runner = 'manual'
-  AND (kind IN ('implementation', 'debugging', 'code_completion') OR starter_code IS NOT NULL);
+  AND (kind IN ('implementation', 'debugging', 'code_completion') OR TRIM(COALESCE(starter_code, '')) != '');

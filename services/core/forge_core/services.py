@@ -88,7 +88,7 @@ from forge_core.runner.controller import (
 )
 from forge_core.runner.isolation import check_isolation
 from forge_core.runner.postgres_runner import PostgresRLSRunner
-from forge_core.runner.quarantine import validate_exercise_quarantine
+from forge_core.runner.quarantine import normalize_text, validate_exercise_quarantine
 from forge_core.storage.db import Database
 from forge_core.storage.evidence_store import EvidenceStore, ReplayReducer
 from forge_core.storage.repositories import ForgeRepository, _record, _upsert
@@ -143,7 +143,6 @@ M = TypeVar("M", bound=BaseModel)
 
 
 DOWNGRADED_LEGACY_STATUS = "downgraded_legacy"
-_EXECUTABLE_KINDS = frozenset({ExerciseKind.IMPLEMENTATION, ExerciseKind.DEBUGGING, ExerciseKind.CODE_COMPLETION})
 
 
 def _is_downgraded_legacy(exercise: models.ExerciseVersion) -> bool:
@@ -156,14 +155,10 @@ def _schedulable_exercises(exercises: Mapping[str, models.ExerciseVersion]) -> d
     return {evid: ex for evid, ex in exercises.items() if not _is_downgraded_legacy(ex)}
 
 
-def _normalize_text(text: str) -> str:
-    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).rstrip("\n")
-
-
 def _equals_starter(files: Mapping[str, str], starter: Mapping[str, str]) -> bool:
     """True when every submitted file equals its starter, ignoring line endings and trailing whitespace."""
     return bool(files) and all(
-        path in starter and _normalize_text(content) == _normalize_text(starter[path])
+        path in starter and normalize_text(content) == normalize_text(starter[path])
         for path, content in files.items()
     )
 

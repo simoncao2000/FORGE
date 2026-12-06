@@ -23,7 +23,7 @@ import yaml
 from pydantic import BaseModel
 
 from forge_core.config import RunnerConfig, resolve_repo_root
-from forge_core.domain.models import Run, RunOutcome, VerificationKind
+from forge_core.domain.models import ContentOrigin, Run, RunOutcome, VerificationKind
 from forge_core.errors import SecurityError, ValidationError
 from forge_core.learning.graph import CurriculumExercise
 from forge_core.runner.isolation import require_isolation
@@ -650,6 +650,10 @@ class TrustedTestController:
             raise ValidationError("Submission must include at least one file.")
         if len(submission_files) > MAX_SUBMISSION_FILES:
             raise SecurityError(f"Submission file count ({len(submission_files)}) exceeds limit ({MAX_SUBMISSION_FILES}).")
+
+        if template != "manual" and exercise.origin == ContentOrigin.AGENT and exercise.starter_files:
+            # The learner always runs on the starter overlay: a submission changes or adds files, never deletes one.
+            submission_files = {**exercise.starter_files, **submission_files}
 
         allowlist = list(exercise.file_allowlist)
         if not allowlist:

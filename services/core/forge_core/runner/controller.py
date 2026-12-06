@@ -93,12 +93,25 @@ def _write_result(payload: dict) -> None:
         json.dump(payload, fh, allow_nan=False)
 
 
+_CLI_BOOTSTRAP = (
+    "import runpy, sys\\n"
+    "entry = sys.argv[1]\\n"
+    "for p in sys.argv[2:]:\\n"
+    "    if p and p not in sys.path:\\n"
+    "        sys.path.append(p)\\n"
+    "sys.argv = [entry]\\n"
+    "runpy.run_path(entry, run_name='__main__')\\n"
+)
+
+
 def _run_cli_case(entry_abs: str, input_val: object) -> object:
     stdin_text = input_val if isinstance(input_val, str) else json.dumps(input_val, allow_nan=False)
     env = dict(os.environ)
-    env["PYTHONPATH"] = "/controller:" + os.path.dirname(entry_abs) + ":/workspace"  # learner process only
+    env.pop("PYTHONPATH", None)
+    # Isolated mode (-I) with /controller, entry_dir, and /workspace appended after stdlib, matching main(),
+    # so workspace files (e.g. sitecustomize.py, json.py, aws_sim.py) can never hijack startup or shadow stdlib/controller.
     proc = subprocess.run(
-        [sys.executable, entry_abs],
+        [sys.executable, "-I", "-c", _CLI_BOOTSTRAP, entry_abs, "/controller", os.path.dirname(entry_abs), "/workspace"],
         input=stdin_text,
         capture_output=True,
         text=True,
@@ -457,13 +470,31 @@ def validate_relative_path(raw_path: str) -> PurePosixPath:
 
 
 def reject_casefold_duplicates(paths: Iterable[str], label: str) -> None:
-    """Paths that differ only by case collide on case-insensitive filesystems (macOS, Windows)."""
-    seen: dict[str, str] = {}
+    """Reject case-insensitive duplicate files/directories and file-vs-directory prefix collisions."""
+    seen_files: dict[str, str] = {}
+    seen_dirs: dict[str, str] = {}
     for path in paths:
         folded = path.casefold()
-        if folded in seen and seen[folded] != path:
-            raise ValidationError(f"{label} has case-insensitive duplicate paths: {seen[folded]!r} and {path!r}.")
-        seen.setdefault(folded, path)
+        if folded in seen_files and seen_files[folded] != path:
+            raise ValidationError(f"{label} has case-insensitive duplicate paths: {seen_files[folded]!r} and {path!r}.")
+        if folded in seen_dirs:
+            raise ValidationError(
+                f"{label} has conflicting file and directory paths: {path!r} and {seen_dirs[folded]!r}."
+            )
+        seen_files.setdefault(folded, path)
+        parts = path.split("/")
+        for idx in range(1, len(parts)):
+            dir_path = "/".join(parts[:idx])
+            folded_dir = dir_path.casefold()
+            if folded_dir in seen_files:
+                raise ValidationError(
+                    f"{label} has conflicting file and directory paths: {seen_files[folded_dir]!r} and {path!r}."
+                )
+            if folded_dir in seen_dirs and seen_dirs[folded_dir] != dir_path:
+                raise ValidationError(
+                    f"{label} has case-insensitive duplicate directory paths: {seen_dirs[folded_dir]!r} and {dir_path!r}."
+                )
+            seen_dirs.setdefault(folded_dir, dir_path)
 
 
 def resolve_trusted_template(exercise: CurriculumExercise) -> str:

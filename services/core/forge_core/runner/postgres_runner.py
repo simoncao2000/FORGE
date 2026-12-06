@@ -509,6 +509,28 @@ class PostgresRLSRunner:
                     return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during schema setup.")
                 return _finish(RunOutcome.INFRA_ERROR, f"Schema setup SQL failed: {schema_proc.stderr.strip()}")
 
+            rls_tables_sql = (
+                "SELECT c.oid::text || '|' || n.nspname::text || '|' || c.relname::text || '|' || c.relkind::text "
+                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                "WHERE c.relkind IN ('r', 'p') AND c.relrowsecurity "
+                "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+                "AND n.nspname NOT LIKE 'pg_toast%' ORDER BY c.oid;"
+            )
+            restricted_roles_sql = (
+                "SELECT rolname FROM pg_roles WHERE NOT rolsuper AND NOT rolbypassrls ORDER BY rolname;"
+            )
+            pre_tables_proc = self._exec_psql(
+                container_name, rls_tables_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
+            )
+            pre_roles_proc = self._exec_psql(
+                container_name, restricted_roles_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
+            )
+            if pre_tables_proc.returncode != 0 or pre_roles_proc.returncode != 0:
+                stderr_parts.append((pre_tables_proc.stderr or pre_roles_proc.stderr).strip())
+                return _finish(RunOutcome.INFRA_ERROR, "Failed to snapshot Postgres RLS baseline state.")
+            pre_rls_tables = {line.strip() for line in pre_tables_proc.stdout.splitlines() if line.strip()}
+            pre_restricted_roles = {line.strip() for line in pre_roles_proc.stdout.splitlines() if line.strip()}
+
             # 2. Apply learner SQL policy.
             rem = max(1.0, deadline - time.monotonic())
             try:
@@ -527,21 +549,59 @@ class PostgresRLSRunner:
                     return _finish(RunOutcome.COMPILE_ERROR, f"SQL syntax error: {err_text}")
                 return _finish(RunOutcome.RUNTIME_ERROR, f"SQL execution error: {err_text}")
 
-            # 3. Verify RLS remains enabled on all public tables where schema configured it.
+            # 3. Verify protected RLS tables, public tables, and non-owner role restrictions remain intact.
+            post_tables_proc = self._exec_psql(
+                container_name, rls_tables_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
+            )
+            if post_tables_proc.returncode != 0:
+                stderr_parts.append(post_tables_proc.stderr.strip() or "Failed to verify RLS table state.")
+                return _finish(
+                    RunOutcome.FAILED_ASSERTIONS,
+                    "Unable to verify row-level security integrity on protected tables.",
+                    passed_tests=0,
+                )
+            post_rls_tables = {line.strip() for line in post_tables_proc.stdout.splitlines() if line.strip()}
+            if not pre_rls_tables.issubset(post_rls_tables):
+                stderr_parts.append("Protected RLS table was altered, moved, dropped, or had RLS disabled.")
+                return _finish(
+                    RunOutcome.FAILED_ASSERTIONS,
+                    "Row-level security was disabled or a protected table was altered/moved.",
+                    passed_tests=0,
+                )
+
             rls_check = self._exec_psql(
                 container_name,
                 (
                     "SELECT COUNT(*) FROM pg_class c "
                     "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                    "WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity;"
+                    "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity;"
                 ),
                 timeout_seconds=max(1.0, deadline - time.monotonic()),
             )
-            if rls_check.returncode == 0 and rls_check.stdout.strip() not in ("", "0"):
+            if rls_check.returncode != 0 or rls_check.stdout.strip() not in ("", "0"):
                 stderr_parts.append("Row-level security is disabled on a public table.")
                 return _finish(
                     RunOutcome.FAILED_ASSERTIONS,
                     "Row-level security was disabled on a protected table.",
+                    passed_tests=0,
+                )
+
+            post_roles_proc = self._exec_psql(
+                container_name, restricted_roles_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
+            )
+            if post_roles_proc.returncode != 0:
+                stderr_parts.append(post_roles_proc.stderr.strip() or "Failed to verify database role restrictions.")
+                return _finish(
+                    RunOutcome.FAILED_ASSERTIONS,
+                    "Unable to verify database role restrictions after learner SQL.",
+                    passed_tests=0,
+                )
+            post_restricted_roles = {line.strip() for line in post_roles_proc.stdout.splitlines() if line.strip()}
+            if not pre_restricted_roles.issubset(post_restricted_roles):
+                stderr_parts.append("A protected non-owner role was dropped or granted SUPERUSER/BYPASSRLS.")
+                return _finish(
+                    RunOutcome.FAILED_ASSERTIONS,
+                    "Protected database role privileges were escalated or altered.",
                     passed_tests=0,
                 )
 

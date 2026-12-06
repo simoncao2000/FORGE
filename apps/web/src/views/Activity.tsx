@@ -32,10 +32,8 @@ export function Activity() {
   const [moreError, setMoreError] = useState<string | null>(null);
   const newestSeq = useRef(0);
   const loadingMore = useRef(false);
-  // Bumped by every reload and on unmount; a load-more response from an older epoch is dropped.
+  // Bumped by every reload and by the load effect's unmount cleanup; a load-more response from an older epoch is dropped.
   const epoch = useRef(0);
-
-  useEffect(() => () => { epoch.current += 1; }, []);
 
   const loadFirst = useCallback(async () => {
     const mine = ++epoch.current;

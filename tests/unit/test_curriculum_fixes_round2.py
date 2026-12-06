@@ -38,7 +38,7 @@ def _install_runner(svc: ForgeService, monkeypatch: pytest.MonkeyPatch, failing:
         bad = any(dict(ws) == dict(f) for f in failing) or any("return None" in t for t in dict(ws).values())
         return _run(RunOutcome.FAILED_ASSERTIONS if bad else RunOutcome.PASSED, ex, attempt_id)
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda ex, files: {**ex.starter_files, **files})
+    monkeypatch.setattr(svc.controller, "prepare", lambda ex, files, overlay_starter=True: {**(ex.starter_files if overlay_starter else {}), **files})
     monkeypatch.setattr(svc.controller, "run", run)
 
 
@@ -157,7 +157,7 @@ def test_retry_after_evaluation_failure_keeps_every_submitted_file(
         seen.append(dict(ws))
         return _run(RunOutcome.PASSED, ex, attempt_id)
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda ex, files: {**ex.starter_files, **files})
+    monkeypatch.setattr(svc.controller, "prepare", lambda ex, files, overlay_starter=True: {**(ex.starter_files if overlay_starter else {}), **files})
     monkeypatch.setattr(svc.controller, "run", run)
     ex = _author(svc, starter_files=starter, reference_solution=reference, file_allowlist=["a.py", "b.py"])
     attempt_id = _start(svc, ex)

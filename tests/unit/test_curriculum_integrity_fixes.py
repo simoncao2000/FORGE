@@ -47,7 +47,7 @@ def _install_fake_runner(svc: ForgeService, monkeypatch: pytest.MonkeyPatch, *, 
         outcome = RunOutcome.FAILED_ASSERTIONS if ((starter_like or noop_like) and not vacuous) else RunOutcome.PASSED
         return _run(outcome, ex, attempt_id)
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda ex, files: {**ex.starter_files, **files})
+    monkeypatch.setattr(svc.controller, "prepare", lambda ex, files, overlay_starter=True: {**(ex.starter_files if overlay_starter else {}), **files})
     monkeypatch.setattr(svc.controller, "run", run)
 
 
@@ -117,7 +117,7 @@ def test_submit_prepare_failure_leaves_attempt_recoverable_not_evaluating(
     )["attempt"]
     good_prepare = svc.controller.prepare
 
-    def boom(_ex: object, _files: object) -> None:
+    def boom(_ex: object, _files: object, **_kw: object) -> None:
         raise ValidationError("bad workspace")
 
     monkeypatch.setattr(svc.controller, "prepare", boom)

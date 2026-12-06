@@ -348,7 +348,7 @@ def test_exercise_immutability_superseding_versions_and_quarantine(
         track="python",
     )
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files: dict(files))
+    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files, **_kw: dict(files))
     monkeypatch.setattr(svc.controller, "run", _passing_run)
 
     # Reject string test file path references on agent-authored exercises.
@@ -717,7 +717,7 @@ def test_review_fix_1_hints_hidden_tests_and_solutions_excluded_from_public_payl
     """Fix 1: Exercise payloads never leak hints, hidden tests, or reference solutions; hints come only via request_attempt_hint."""
     svc = ForgeService(forge_home=tmp_path / "home")
     svc.upsert_skill(agent_client="codex", skill_id="sec.hints", title="Hints Boundary", description="Test boundary.", track="security")
-    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files: dict(files))
+    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files, **_kw: dict(files))
     monkeypatch.setattr(svc.controller, "run", _passing_run)
 
     created = svc.create_exercise(
@@ -792,7 +792,7 @@ def test_review_fix_3_propose_assessment_rejects_executable_exercise_even_if_pro
     """Fix 3: _require_proposable_attempt requires a qualitative (manual) exercise, even if runner grade was provisional."""
     svc = ForgeService(forge_home=tmp_path / "home")
     svc.upsert_skill(agent_client="codex", skill_id="s.exec", title="Exec", description="Desc.", track="core")
-    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files: dict(files))
+    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files, **_kw: dict(files))
     monkeypatch.setattr(svc.controller, "run", _passing_run)
 
     svc.create_exercise(

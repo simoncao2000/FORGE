@@ -64,8 +64,8 @@ def _controller(monkeypatch: pytest.MonkeyPatch, *, vacuous: bool = False) -> tu
     workspaces: list[Path] = []
     real_prepare = controller.prepare
 
-    def prepare(ex: Any, files: Any) -> Any:
-        ws = real_prepare(ex, files)
+    def prepare(ex: Any, files: Any, **kw: Any) -> Any:
+        ws = real_prepare(ex, files, **kw)
         workspaces.append(ws.workspace_dir)
         return ws
 

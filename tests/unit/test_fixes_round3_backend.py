@@ -51,8 +51,8 @@ def _entry_running_controller(monkeypatch: pytest.MonkeyPatch) -> tuple[TrustedT
     workspaces: list[Path] = []
     real_prepare = controller.prepare
 
-    def prepare(ex: Any, files: Any) -> Any:
-        ws = real_prepare(ex, files)
+    def prepare(ex: Any, files: Any, **kw: Any) -> Any:
+        ws = real_prepare(ex, files, **kw)
         workspaces.append(ws.workspace_dir)
         return ws
 

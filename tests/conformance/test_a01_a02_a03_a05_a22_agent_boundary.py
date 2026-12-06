@@ -305,7 +305,7 @@ def test_a22_agent_judgment_cannot_claim_or_override_verification(
             created_at="2026-01-15T12:00:00+00:00",
         )
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files: dict(files))
+    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files, **_kw: dict(files))
     monkeypatch.setattr(svc.controller, "run", _passing_quarantine)
     created = svc.create_exercise(
         agent_client="agent-a",

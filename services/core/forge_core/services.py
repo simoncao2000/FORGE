@@ -83,6 +83,7 @@ from forge_core.runner.controller import (
     MAX_SUBMISSION_BYTES,
     MAX_SUBMISSION_FILES,
     TrustedTestController,
+    reject_casefold_duplicates,
     resolve_trusted_template,
     validate_relative_path,
 )
@@ -239,6 +240,8 @@ def _validate_files_map(files: Mapping[str, str], *, field: str, require_relativ
         if total_bytes > MAX_SUBMISSION_BYTES:
             raise ValidationError(f"{field} exceeds maximum total size ({MAX_SUBMISSION_BYTES} bytes).")
         normalized[key] = content
+    if require_relative:
+        reject_casefold_duplicates(normalized, field)
     return normalized
 
 
@@ -1448,6 +1451,7 @@ class ForgeService:
             if len(file_allowlist) > MAX_FILE_ALLOWLIST_ENTRIES:
                 raise ValidationError(f"file_allowlist accepts at most {MAX_FILE_ALLOWLIST_ENTRIES} entries.")
             clean_allowlist = [str(validate_relative_path(p)) for p in file_allowlist]
+            reject_casefold_duplicates(clean_allowlist, "file_allowlist")
         elif clean_starter_files:
             clean_allowlist = sorted(clean_starter_files.keys())
         elif clean_ref_solution:

@@ -7,13 +7,14 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -95,7 +96,7 @@ def _write_result(payload: dict) -> None:
 def _run_cli_case(entry_abs: str, input_val: object) -> object:
     stdin_text = input_val if isinstance(input_val, str) else json.dumps(input_val, allow_nan=False)
     env = dict(os.environ)
-    env["PYTHONPATH"] = "/controller:" + os.path.dirname(entry_abs) + ":/workspace"
+    env["PYTHONPATH"] = "/controller:" + os.path.dirname(entry_abs) + ":/workspace"  # learner process only
     proc = subprocess.run(
         [sys.executable, entry_abs],
         input=stdin_text,
@@ -118,9 +119,11 @@ def _run_cli_case(entry_abs: str, input_val: object) -> object:
 def main() -> int:
     entry_abs = os.path.join("/workspace", ENTRY_FILE)
     entry_dir = os.path.dirname(entry_abs)
+    # Appended, never prepended: the harness runs under `python3 -I` and has already imported its stdlib modules,
+    # so a workspace file such as copy.py can never shadow a stdlib or controller module.
     for p in ("/controller", entry_dir, "/workspace"):
         if p and p not in sys.path:
-            sys.path.insert(0, p)
+            sys.path.append(p)
 
     try:
         spec = importlib.util.spec_from_file_location("forge_submission", entry_abs)
@@ -434,21 +437,33 @@ class PreparedWorkspace(BaseModel):
         shutil.rmtree(self.workspace_dir, ignore_errors=True)
 
 
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def validate_relative_path(raw_path: str) -> PurePosixPath:
-    """Validate that a file path is a safe repo-relative POSIX path with zero traversal."""
-    if not isinstance(raw_path, str) or not raw_path or raw_path != raw_path.strip() or "\x00" in raw_path:
+    """Accept only canonical repo-relative POSIX paths: segments of [A-Za-z0-9._-] joined by '/'.
+
+    Non-canonical forms ('./x', 'a//b', trailing '/') are rejected rather than normalized, so the validated
+    string is the exact string used on disk, in scripts and in the database.
+    """
+    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
         raise SecurityError(f"Invalid relative path: {raw_path!r}")
-    if "\\" in raw_path or raw_path.startswith("/"):
-        raise SecurityError(f"Unsafe path separator or absolute path: {raw_path!r}")
-    win = PureWindowsPath(raw_path)
-    if win.anchor or win.drive:
-        raise SecurityError(f"Windows drive/anchor not allowed in relative path: {raw_path!r}")
-    posix = PurePosixPath(raw_path)
-    if posix.is_absolute() or not posix.parts:
-        raise SecurityError(f"Relative path required: {raw_path!r}")
-    if any(part in ("", ".", "..") for part in posix.parts):
-        raise SecurityError(f"Path traversal or dot segment rejected: {raw_path!r}")
-    return posix
+    segments = raw_path.split("/")
+    if any(seg in ("", ".", "..") or not _PATH_SEGMENT.fullmatch(seg) for seg in segments):
+        raise SecurityError(
+            f"Path must be canonical segments of [A-Za-z0-9._-] with no '.', '..' or empty segment: {raw_path!r}"
+        )
+    return PurePosixPath(raw_path)
+
+
+def reject_casefold_duplicates(paths: Iterable[str], label: str) -> None:
+    """Paths that differ only by case collide on case-insensitive filesystems (macOS, Windows)."""
+    seen: dict[str, str] = {}
+    for path in paths:
+        folded = path.casefold()
+        if folded in seen and seen[folded] != path:
+            raise ValidationError(f"{label} has case-insensitive duplicate paths: {seen[folded]!r} and {path!r}.")
+        seen.setdefault(folded, path)
 
 
 def resolve_trusted_template(exercise: CurriculumExercise) -> str:
@@ -643,7 +658,13 @@ class TrustedTestController:
         self.fixtures_dir = fixtures_dir
         self.postgres_runner = postgres_runner or PostgresRLSRunner()
 
-    def prepare(self, exercise: CurriculumExercise, submission_files: Mapping[str, str]) -> PreparedWorkspace:
+    def prepare(
+        self,
+        exercise: CurriculumExercise,
+        submission_files: Mapping[str, str],
+        *,
+        overlay_starter: bool = True,
+    ) -> PreparedWorkspace:
         """Validate allowlist/paths and materialize a disposable workspace without protected tests."""
         template = resolve_trusted_template(exercise)
         if not submission_files:
@@ -651,7 +672,7 @@ class TrustedTestController:
         if len(submission_files) > MAX_SUBMISSION_FILES:
             raise SecurityError(f"Submission file count ({len(submission_files)}) exceeds limit ({MAX_SUBMISSION_FILES}).")
 
-        if template != "manual" and exercise.origin == ContentOrigin.AGENT and exercise.starter_files:
+        if overlay_starter and template != "manual" and exercise.origin == ContentOrigin.AGENT and exercise.starter_files:
             # The learner always runs on the starter overlay: a submission changes or adds files, never deletes one.
             submission_files = {**exercise.starter_files, **submission_files}
 
@@ -663,6 +684,7 @@ class TrustedTestController:
                 raise ValidationError(f"Exercise '{exercise.exercise_version_id}' has an empty file_allowlist.")
 
         validated_allowlist = [str(validate_relative_path(path)) for path in allowlist]
+        reject_casefold_duplicates(validated_allowlist, "file_allowlist")
         allowed_set = set(validated_allowlist)
 
         total_bytes = 0
@@ -680,6 +702,11 @@ class TrustedTestController:
             if total_bytes > MAX_SUBMISSION_BYTES:
                 raise ValidationError(f"Submission exceeds maximum size ({MAX_SUBMISSION_BYTES} bytes).")
             normalized_files[norm] = content
+        reject_casefold_duplicates(normalized_files, "Submission")
+        if len(normalized_files) > MAX_SUBMISSION_FILES:
+            raise SecurityError(
+                f"Submission file count ({len(normalized_files)}) exceeds limit ({MAX_SUBMISSION_FILES})."
+            )
 
         workspace_dir = Path(tempfile.mkdtemp(prefix="forge-ws-"))
         try:
@@ -958,7 +985,7 @@ class TrustedTestController:
                 entry_abs = f"/workspace/{workspace.entry_file}"
                 rust_script = (
                     _RUST_SCRIPT_TEMPLATE.replace("__MAX_BYTES__", str(max_output_bytes))
-                    .replace("__ENTRY_ABS__", json.dumps(entry_abs))
+                    .replace("__ENTRY_ABS__", shlex.quote(entry_abs))
                     .replace("__CASE_COUNT__", str(len(cases)))
                 )
                 script_path = controller_dir / "run_rust.sh"
@@ -1004,8 +1031,7 @@ class TrustedTestController:
                     harness_path = controller_dir / "harness.py"
                     harness_path.write_text(harness_src, encoding="utf-8")
                     os.chmod(harness_path, 0o644)
-                    env_args.extend(["-e", "PYTHONPATH=/controller:/workspace"])
-                    inner_cmd = ["python3", "/controller/harness.py"]
+                    inner_cmd = ["python3", "-I", "/controller/harness.py"]
 
             docker_cmd = [
                 "docker",

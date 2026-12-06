@@ -14,6 +14,7 @@ from forge_core.runner.controller import (
     TRUSTED_TEMPLATES,
     TrustedTestController,
     load_blackbox_cases,
+    reject_casefold_duplicates,
     resolve_trusted_template,
     validate_relative_path,
 )
@@ -39,7 +40,7 @@ _NOOP_ENTRY: dict[str, str] = {
     "pdfium_real": _PYTHON_NOOP,
     "ts_blackbox": "export function solve(_x: unknown) { return null; }\n",
     "postgres_rls": "-- noop\nSELECT 1;\n",
-    # shortcut: assumed to report FAILED_ASSERTIONS for an empty main; verify against real Docker before relying on it.
+    # Verified on the real rust runner: an empty main reports FAILED_ASSERTIONS.
     "rust_blackbox": "fn main() {}",
 }
 
@@ -56,12 +57,13 @@ def _reject(exercise: ExerciseVersion, message: str, **details: str) -> Quaranti
     )
 
 
-def _check_agent_shape(exercise: ExerciseVersion, reference: Mapping[str, str]) -> None:
-    """Shape invariants for agent-authored executable exercises, checked before any run."""
-    if not exercise.file_allowlist:
+def _check_agent_shape(
+    exercise: ExerciseVersion, reference: Mapping[str, str], starter: Mapping[str, str], allowlist: list[str]
+) -> None:
+    """Shape invariants for agent-authored executable exercises, checked before any run (normalized keys)."""
+    if not allowlist:
         raise _reject(exercise, "file_allowlist is empty.")
-    entry = exercise.file_allowlist[0]
-    starter = exercise.starter_files
+    entry = allowlist[0]
     if not starter:
         raise _reject(exercise, "executable agent exercises require starter_files.")
     if entry not in starter:
@@ -76,6 +78,31 @@ def _check_agent_shape(exercise: ExerciseVersion, reference: Mapping[str, str]) 
         raise _reject(exercise, f"the reference solution drops starter files: {dropped}.")
     if all(normalize_text(starter[path]) == normalize_text(reference[path]) for path in starter):
         raise _reject(exercise, "starter files equal the reference solution.")
+
+
+def _normalize_files(exercise: ExerciseVersion, files: Mapping[str, str], label: str) -> dict[str, str]:
+    """Validate and normalize a file map's keys; reject unsafe paths and case-insensitive collisions."""
+    out: dict[str, str] = {}
+    for rel, content in files.items():
+        try:
+            out[str(validate_relative_path(rel))] = content
+        except SecurityError as exc:
+            raise QuarantineError(
+                f"Quarantine rejected unsafe {label} path {rel!r}: {exc}",
+                details={"exercise_version_id": exercise.exercise_version_id},
+            ) from exc
+    _reject_collisions(exercise, out, label)
+    return out
+
+
+def _reject_collisions(exercise: ExerciseVersion, paths: Mapping[str, str] | list[str], label: str) -> None:
+    try:
+        reject_casefold_duplicates(paths, label)
+    except ValidationError as exc:
+        raise QuarantineError(
+            f"Quarantine rejected {label}: {exc}",
+            details={"exercise_version_id": exercise.exercise_version_id},
+        ) from exc
 
 
 def _cleanup_workspace(ws: object) -> None:
@@ -151,10 +178,12 @@ def _run_case(
     pack_dir: Path | None,
     label: str,
     files: Mapping[str, str],
+    *,
+    overlay_starter: bool = True,
 ) -> Run:
     """Prepare and run one quarantine case, always cleaning up the workspace."""
     try:
-        ws = controller.prepare(exercise, files)
+        ws = controller.prepare(exercise, files, overlay_starter=overlay_starter)
     except (SecurityError, ValidationError) as exc:
         raise QuarantineError(
             f"Quarantine rejected {label} workspace for '{exercise.exercise_version_id}': {exc}",
@@ -220,15 +249,10 @@ def validate_exercise_quarantine(
         raise QuarantineError(
             f"Executable exercise '{exercise.exercise_version_id}' requires non-empty file_allowlist."
         )
+    _reject_collisions(exercise, validated_allowlist, "file_allowlist")
     allowed_set = set(validated_allowlist)
-    for rel in exercise.starter_files:
-        try:
-            norm = str(validate_relative_path(rel))
-        except SecurityError as exc:
-            raise QuarantineError(
-                f"Quarantine rejected unsafe starter_files path {rel!r}: {exc}",
-                details={"exercise_version_id": exercise.exercise_version_id},
-            ) from exc
+    norm_starter = _normalize_files(exercise, exercise.starter_files, "starter_files")
+    for norm in norm_starter:
         if allowed_set and norm not in allowed_set:
             raise QuarantineError(
                 f"Quarantine rejected starter file {norm!r} outside file_allowlist.",
@@ -281,9 +305,10 @@ def validate_exercise_quarantine(
             f"Quarantine rejected executable exercise '{exercise.exercise_version_id}' without reference_solution or solution_ref."
         )
 
+    resolved_solution = _normalize_files(exercise, resolved_solution, "reference solution")
     is_agent = exercise.origin == ContentOrigin.AGENT
     if is_agent:
-        _check_agent_shape(exercise, resolved_solution)
+        _check_agent_shape(exercise, resolved_solution, norm_starter, validated_allowlist)
         checks.append("agent_shape_valid")
 
     sol_run = _run_case(exercise, controller, cfg, pack_dir, "reference", resolved_solution)
@@ -296,15 +321,16 @@ def validate_exercise_quarantine(
     checks.append("reference_solution_passed")
 
     # Agent suites must prove they evaluate: the starter and a no-op must reach the assertions and fail them.
-    must_fail_assertions: list[tuple[str, dict[str, str]]] = []
+    # The no-op runs WITHOUT the starter overlay: only the no-op entry file exists, so no starter file can help it.
+    must_fail_assertions: list[tuple[str, dict[str, str], bool]] = []
     if is_agent:
         must_fail_assertions = [
-            ("starter", dict(exercise.starter_files)),
-            ("noop", {exercise.file_allowlist[0]: _NOOP_ENTRY[template]}),
+            ("starter", norm_starter, True),
+            ("noop", {validated_allowlist[0]: _NOOP_ENTRY[template]}, False),
         ]
     neg_outcome: RunOutcome | None = None
-    for label, files in must_fail_assertions:
-        run = _run_case(exercise, controller, cfg, pack_dir, label, files)
+    for label, files, overlay in must_fail_assertions:
+        run = _run_case(exercise, controller, cfg, pack_dir, label, files, overlay_starter=overlay)
         if run.outcome != RunOutcome.FAILED_ASSERTIONS:
             raise _reject(
                 exercise,
@@ -319,7 +345,7 @@ def validate_exercise_quarantine(
     neg_ref = getattr(exercise, "negative_solution_ref", None)
     negative: dict[str, str] | None = None
     if negative_solution_files is not None:
-        negative = dict(negative_solution_files)
+        negative = _normalize_files(exercise, negative_solution_files, "negative solution")
     elif neg_ref is not None and pack_dir is not None:
         negative = _load_solution_files(exercise, pack_dir, neg_ref, "negative_solution_ref")
     if negative is not None:

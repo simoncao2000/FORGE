@@ -111,6 +111,8 @@ MAX_TRACK_CHARS = 120
 MAX_SOURCES_PER_SKILL = 20
 MAX_MISCONCEPTIONS_PER_SKILL = 20
 MAX_TEST_CASES = 100
+MAX_TEST_CASE_BYTES = 64 * 1024
+MAX_FILE_ALLOWLIST_ENTRIES = 32
 MAX_OBJECTIVES = 50
 MAX_DECISION_TEXT_CHARS = 2000
 MAX_DECISION_RATIONALE_CHARS = 8000
@@ -1167,60 +1169,60 @@ class ForgeService:
     ) -> dict[str, Any]:
         """Add a directed prerequisite edge (prerequisite_id -> skill_id), rejecting cycles/self/unknowns."""
         agent_client = _require_agent_client(agent_client)
-        skill = self.repo.get(models.Skill, skill_id)
-        if skill is None:
-            raise NotFoundError(f"Unknown skill '{skill_id}'.")
-        prereq = self.repo.get(models.Skill, prerequisite_id)
-        if prereq is None:
-            raise NotFoundError(f"Unknown prerequisite skill '{prerequisite_id}'.")
-
-        existing_edges = [
-            (e.skill_id, e.prerequisite_id) for e in self.repo.list(models.SkillPrerequisite)
-        ]
-        if (skill_id, prerequisite_id) in existing_edges:
-            current_prereqs = sorted(p for s, p in existing_edges if s == skill_id)
-            return {
-                "skill_id": skill_id,
-                "prerequisite_id": prerequisite_id,
-                "added": False,
-                "skill_version": skill.current_version,
-                "prerequisite_ids": current_prereqs,
-            }
-
-        all_skill_ids = {s.skill_id for s in self.repo.list(models.Skill)}
-        validate_prerequisite_edge(all_skill_ids, existing_edges, skill_id, prerequisite_id)
-
         learner = self.ensure_learner()
-        now_iso = _now_iso()
-        current_sv = self.repo.get(models.SkillVersion, f"{skill_id}@{skill.current_version}")
-        updated_prereqs = sorted({*(p for s, p in existing_edges if s == skill_id), prerequisite_id})
-        next_version = skill.current_version + 1
-        updated_skill = skill.model_copy(
-            update={"current_version": next_version, "author": agent_client, "updated_at": now_iso}
-        )
-        new_sv = models.SkillVersion(
-            skill_version_id=f"{skill_id}@{next_version}",
-            skill_id=skill_id,
-            version=next_version,
-            objectives=current_sv.objectives if current_sv else [ObjectiveKind.CONCEPTUAL],
-            prerequisite_ids=updated_prereqs,
-            sources=current_sv.sources if current_sv else [],
-            misconceptions=current_sv.misconceptions if current_sv else [],
-            content_hash=compute_content_hash(
-                {
-                    "skill_id": skill_id,
-                    "version": next_version,
-                    "prerequisite_ids": updated_prereqs,
-                }
-            ),
-        )
-        edge_row = models.SkillPrerequisite(
-            skill_id=skill_id,
-            prerequisite_id=prerequisite_id,
-            author=agent_client,
-            created_at=now_iso,
-        )
         with self.db.transaction() as conn:
+            skill = self.repo.get(models.Skill, skill_id)
+            if skill is None:
+                raise NotFoundError(f"Unknown skill '{skill_id}'.")
+            prereq = self.repo.get(models.Skill, prerequisite_id)
+            if prereq is None:
+                raise NotFoundError(f"Unknown prerequisite skill '{prerequisite_id}'.")
+
+            existing_edges = [
+                (e.skill_id, e.prerequisite_id) for e in self.repo.list(models.SkillPrerequisite)
+            ]
+            if (skill_id, prerequisite_id) in existing_edges:
+                current_prereqs = sorted(p for s, p in existing_edges if s == skill_id)
+                return {
+                    "skill_id": skill_id,
+                    "prerequisite_id": prerequisite_id,
+                    "added": False,
+                    "skill_version": skill.current_version,
+                    "prerequisite_ids": current_prereqs,
+                }
+
+            all_skill_ids = {s.skill_id for s in self.repo.list(models.Skill)}
+            validate_prerequisite_edge(all_skill_ids, existing_edges, skill_id, prerequisite_id)
+
+            now_iso = _now_iso()
+            current_sv = self.repo.get(models.SkillVersion, f"{skill_id}@{skill.current_version}")
+            updated_prereqs = sorted({*(p for s, p in existing_edges if s == skill_id), prerequisite_id})
+            next_version = skill.current_version + 1
+            updated_skill = skill.model_copy(
+                update={"current_version": next_version, "author": agent_client, "updated_at": now_iso}
+            )
+            new_sv = models.SkillVersion(
+                skill_version_id=f"{skill_id}@{next_version}",
+                skill_id=skill_id,
+                version=next_version,
+                objectives=current_sv.objectives if current_sv else [ObjectiveKind.CONCEPTUAL],
+                prerequisite_ids=updated_prereqs,
+                sources=current_sv.sources if current_sv else [],
+                misconceptions=current_sv.misconceptions if current_sv else [],
+                content_hash=compute_content_hash(
+                    {
+                        "skill_id": skill_id,
+                        "version": next_version,
+                        "prerequisite_ids": updated_prereqs,
+                    }
+                ),
+            )
+            edge_row = models.SkillPrerequisite(
+                skill_id=skill_id,
+                prerequisite_id=prerequisite_id,
+                author=agent_client,
+                created_at=now_iso,
+            )
             _upsert(conn, edge_row)
             _upsert(conn, updated_skill)
             _upsert(conn, new_sv)
@@ -1410,6 +1412,8 @@ class ForgeService:
             clean_allowlist = sorted(clean_ref_solution.keys())
         else:
             clean_allowlist = []
+        if len(clean_allowlist) > MAX_FILE_ALLOWLIST_ENTRIES:
+            raise ValidationError(f"file_allowlist accepts at most {MAX_FILE_ALLOWLIST_ENTRIES} entries.")
 
         if starter_code is not None:
             clean_starter_code: str | None = _bounded_text(
@@ -1433,6 +1437,12 @@ class ForgeService:
                     raise ValidationError(
                         f"Every entry in {label} must be an inline test object (file path references are rejected)."
                     )
+                try:
+                    case_bytes = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError(f"Every entry in {label} must be JSON-serializable.") from exc
+                if case_bytes > MAX_TEST_CASE_BYTES:
+                    raise ValidationError(f"A test case in {label} is too large (max {MAX_TEST_CASE_BYTES} bytes).")
 
         clean_hints: dict[str, str] = {}
         valid_hint_keys = {HintLevel.H1.value, HintLevel.H2.value, HintLevel.H3.value, HintLevel.H4.value}
@@ -1695,127 +1705,167 @@ class ForgeService:
             "learning_objectives": [obj.model_dump(mode="json") for obj in parsed],
         }
 
+    @staticmethod
+    def _plan_preloaded_purge(conn: sqlite3.Connection) -> dict[str, Any]:
+        """Compute what a purge would delete; callers hold a consistent snapshot (write lock for apply)."""
+        preloaded_skills = {
+            row["skill_id"] for row in conn.execute("SELECT skill_id FROM skills WHERE origin = 'legacy_pack'")
+        }
+        preloaded_exercises = {
+            row["exercise_version_id"]: row["skill_id"]
+            for row in conn.execute(
+                "SELECT exercise_version_id, skill_id FROM exercise_versions WHERE origin = 'legacy_pack'"
+            )
+        }
+
+        kept_skills: set[str] = set()
+        kept_exercises: set[str] = set()
+
+        # 1. Attempts (and grades joined to attempts)
+        for row in conn.execute("SELECT DISTINCT skill_id, exercise_version_id FROM attempts"):
+            kept_skills.add(row["skill_id"])
+            kept_exercises.add(row["exercise_version_id"])
+        for row in conn.execute(
+            """SELECT DISTINCT a.skill_id, a.exercise_version_id
+               FROM grades g JOIN attempts a ON a.attempt_id = g.attempt_id"""
+        ):
+            kept_skills.add(row["skill_id"])
+            kept_exercises.add(row["exercise_version_id"])
+
+        # 2. Reviews, project mappings, and mastery views
+        for table in ("reviews", "project_skills", "mastery_views"):
+            for row in conn.execute(f"SELECT DISTINCT skill_id FROM {table}"):
+                kept_skills.add(row["skill_id"])
+
+        # 3. Learning events (excluding ContentPurged audit records so repeated runs stay idempotent)
+        for row in conn.execute(
+            "SELECT payload FROM learning_events WHERE event_type != ?",
+            (EventType.CONTENT_PURGED.value,),
+        ):
+            payload = json.loads(row["payload"])
+            if isinstance(payload.get("skill_id"), str):
+                kept_skills.add(payload["skill_id"])
+            if isinstance(payload.get("exercise_version_id"), str):
+                kept_exercises.add(payload["exercise_version_id"])
+
+        # 4. Never cascade-delete a preloaded skill that still owns an agent-authored exercise
+        for row in conn.execute("SELECT DISTINCT skill_id FROM exercise_versions WHERE origin = 'agent'"):
+            kept_skills.add(row["skill_id"])
+
+        # 5. Learning objectives (learner + sessions) and session task plans still point at skills/exercises
+        for table in ("learners", "sessions"):
+            for row in conn.execute(f"SELECT learning_objectives FROM {table}"):
+                for objective in json.loads(row["learning_objectives"]):
+                    kept_skills.update(sid for sid in objective.get("skill_ids", []) if isinstance(sid, str))
+        for row in conn.execute("SELECT task_plan FROM sessions"):
+            for task in json.loads(row["task_plan"]):
+                if isinstance(task, dict):
+                    if isinstance(task.get("skill_id"), str):
+                        kept_skills.add(task["skill_id"])
+                    if isinstance(task.get("exercise_version_id"), str):
+                        kept_exercises.add(task["exercise_version_id"])
+
+        # 6. Any kept exercise requires keeping its parent skill
+        for evid in list(kept_exercises):
+            parent_skill = preloaded_exercises.get(evid)
+            if parent_skill is not None:
+                kept_skills.add(parent_skill)
+
+        # 7. Prerequisites of any skill that survives must survive (fixpoint over the edge table)
+        edges = [(r["skill_id"], r["prerequisite_id"]) for r in conn.execute(
+            "SELECT skill_id, prerequisite_id FROM skill_prerequisites"
+        )]
+        surviving = {
+            row["skill_id"] for row in conn.execute("SELECT skill_id FROM skills WHERE origin != 'legacy_pack'")
+        } | kept_skills
+        grew = True
+        while grew:
+            grew = False
+            for dependent, prereq in edges:
+                if dependent in surviving and prereq not in surviving:
+                    surviving.add(prereq)
+                    kept_skills.add(prereq)
+                    grew = True
+
+        kept_preloaded_skills = sorted(preloaded_skills & kept_skills)
+        delete_skills = sorted(preloaded_skills - kept_skills)
+        kept_preloaded_exercises = sorted(set(preloaded_exercises) & kept_exercises)
+        # Untouched exercises include both ones on deleted skills and untouched ones on kept skills.
+        delete_exercises = sorted(set(preloaded_exercises) - kept_exercises)
+
+        # Orphaned pack_doc sources not referenced by any kept skill_version
+        kept_source_ids: set[str] = set()
+        all_remaining_skills = {
+            row["skill_id"] for row in conn.execute("SELECT skill_id FROM skills WHERE origin != 'legacy_pack'")
+        } | set(kept_preloaded_skills)
+        if all_remaining_skills:
+            placeholders = ", ".join("?" for _ in all_remaining_skills)
+            for row in conn.execute(
+                f"SELECT sources FROM skill_versions WHERE skill_id IN ({placeholders})",
+                tuple(sorted(all_remaining_skills)),
+            ):
+                for origin in json.loads(row["sources"]):
+                    if isinstance(origin, str):
+                        kept_source_ids.add(origin)
+
+        pack_sources = [
+            row["source_id"]
+            for row in conn.execute(
+                "SELECT source_id FROM sources WHERE project_id IS NULL AND source_kind = 'pack_doc'"
+            )
+        ]
+        return {
+            "kept_skills": kept_preloaded_skills,
+            "delete_skills": delete_skills,
+            "kept_exercises": kept_preloaded_exercises,
+            "delete_exercises": delete_exercises,
+            "delete_sources": sorted(sid for sid in pack_sources if sid not in kept_source_ids),
+        }
+
+    @staticmethod
+    def _purge_result(plan: dict[str, Any], *, dry_run: bool, backup_path: str | None) -> dict[str, Any]:
+        return {
+            "dry_run": dry_run,
+            "backup_path": backup_path,
+            "would_delete" if dry_run else "deleted": {
+                "skills": len(plan["delete_skills"]),
+                "exercises": len(plan["delete_exercises"]),
+                "sources": len(plan["delete_sources"]),
+            },
+            "kept_legacy_pack": {
+                "skills": len(plan["kept_skills"]),
+                "exercises": len(plan["kept_exercises"]),
+            },
+            "delete_skill_ids": plan["delete_skills"],
+            "kept_skill_ids": plan["kept_skills"],
+            "delete_exercise_version_ids": plan["delete_exercises"],
+            "kept_exercise_version_ids": plan["kept_exercises"],
+        }
+
     def purge_preloaded_content(self, *, dry_run: bool = True) -> dict[str, Any]:
         """Safely purge untouched preloaded pack skills/exercises while preserving all rows with learner history."""
         with self.db.connection() as conn:
-            preloaded_skills = {
-                row["skill_id"]
-                for row in conn.execute(
-                    "SELECT skill_id FROM skills WHERE origin = 'legacy_pack'"
-                )
-            }
-            preloaded_exercises = {
-                row["exercise_version_id"]: row["skill_id"]
-                for row in conn.execute(
-                    "SELECT exercise_version_id, skill_id FROM exercise_versions WHERE origin = 'legacy_pack'"
-                )
-            }
-
-            kept_skills: set[str] = set()
-            kept_exercises: set[str] = set()
-
-            # 1. Attempts (and grades joined to attempts)
-            for row in conn.execute("SELECT DISTINCT skill_id, exercise_version_id FROM attempts"):
-                kept_skills.add(row["skill_id"])
-                kept_exercises.add(row["exercise_version_id"])
-            for row in conn.execute(
-                """SELECT DISTINCT a.skill_id, a.exercise_version_id
-                   FROM grades g JOIN attempts a ON a.attempt_id = g.attempt_id"""
-            ):
-                kept_skills.add(row["skill_id"])
-                kept_exercises.add(row["exercise_version_id"])
-
-            # 2. Reviews, project mappings, and mastery views
-            for row in conn.execute("SELECT DISTINCT skill_id FROM reviews"):
-                kept_skills.add(row["skill_id"])
-            for row in conn.execute("SELECT DISTINCT skill_id FROM project_skills"):
-                kept_skills.add(row["skill_id"])
-            for row in conn.execute("SELECT DISTINCT skill_id FROM mastery_views"):
-                kept_skills.add(row["skill_id"])
-
-            # 3. Learning events (excluding ContentPurged audit records so repeated runs stay idempotent)
-            for row in conn.execute(
-                "SELECT payload FROM learning_events WHERE event_type != ?",
-                (EventType.CONTENT_PURGED.value,),
-            ):
-                payload = json.loads(row["payload"])
-                if isinstance(payload.get("skill_id"), str):
-                    kept_skills.add(payload["skill_id"])
-                if isinstance(payload.get("exercise_version_id"), str):
-                    kept_exercises.add(payload["exercise_version_id"])
-
-            # 4. Never cascade-delete a preloaded skill that still owns an agent-authored exercise
-            for row in conn.execute(
-                "SELECT DISTINCT skill_id FROM exercise_versions WHERE origin = 'agent'"
-            ):
-                kept_skills.add(row["skill_id"])
-
-            # 5. Any kept exercise requires keeping its parent skill
-            for evid in list(kept_exercises):
-                parent_skill = preloaded_exercises.get(evid)
-                if parent_skill is not None:
-                    kept_skills.add(parent_skill)
-
-            kept_preloaded_skills = sorted(preloaded_skills & kept_skills)
-            delete_skills = sorted(preloaded_skills - kept_skills)
-            kept_preloaded_exercises = sorted(set(preloaded_exercises) & kept_exercises)
-            # Untouched exercises include both ones on deleted skills and untouched ones on kept skills.
-            delete_exercises = sorted(set(preloaded_exercises) - kept_exercises)
-
-            # Orphaned pack_doc sources not referenced by any kept skill_version
-            kept_source_ids: set[str] = set()
-            all_remaining_skills = {
-                row["skill_id"]
-                for row in conn.execute("SELECT skill_id FROM skills WHERE origin != 'legacy_pack'")
-            } | set(kept_preloaded_skills)
-            if all_remaining_skills:
-                placeholders = ", ".join("?" for _ in all_remaining_skills)
-                for row in conn.execute(
-                    f"SELECT sources FROM skill_versions WHERE skill_id IN ({placeholders})",
-                    tuple(sorted(all_remaining_skills)),
-                ):
-                    for origin in json.loads(row["sources"]):
-                        if isinstance(origin, str):
-                            kept_source_ids.add(origin)
-
-            pack_sources = [
-                row["source_id"]
-                for row in conn.execute(
-                    "SELECT source_id FROM sources WHERE project_id IS NULL AND source_kind = 'pack_doc'"
-                )
-            ]
-            delete_sources = sorted(sid for sid in pack_sources if sid not in kept_source_ids)
-
-        result: dict[str, Any] = {
-            "dry_run": dry_run,
-            "backup_path": None,
-            "would_delete" if dry_run else "deleted": {
-                "skills": len(delete_skills),
-                "exercises": len(delete_exercises),
-                "sources": len(delete_sources),
-            },
-            "kept_legacy_pack": {
-                "skills": len(kept_preloaded_skills),
-                "exercises": len(kept_preloaded_exercises),
-            },
-            "delete_skill_ids": delete_skills,
-            "kept_skill_ids": kept_preloaded_skills,
-            "delete_exercise_version_ids": delete_exercises,
-            "kept_exercise_version_ids": kept_preloaded_exercises,
-        }
-        if dry_run:
-            return result
+            plan = self._plan_preloaded_purge(conn)
+        has_deletions = bool(plan["delete_skills"] or plan["delete_exercises"] or plan["delete_sources"])
+        if dry_run or not has_deletions:
+            return self._purge_result(plan, dry_run=dry_run, backup_path=None)
 
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         backup_dest = self.forge_home / "backups" / f"pre-purge-preloaded-{stamp}-{uuid.uuid4().hex[:6]}.db"
         backup_info = self.backup_data(backup_dest)
-        result["backup_path"] = backup_info["backup_path"]
 
         with self.db.transaction() as conn:
+            # Recompute under the write lock: anything started since the first plan (or the backup) is now kept.
+            plan = self._plan_preloaded_purge(conn)
+            delete_skills = plan["delete_skills"]
+            delete_exercises = plan["delete_exercises"]
+            delete_sources = plan["delete_sources"]
+            result = self._purge_result(plan, dry_run=False, backup_path=backup_info["backup_path"])
+
             # Re-mark kept preloaded items explicitly as legacy_pack.
-            for sid in kept_preloaded_skills:
+            for sid in plan["kept_skills"]:
                 conn.execute("UPDATE skills SET origin = 'legacy_pack' WHERE skill_id = ?", (sid,))
-            for evid in kept_preloaded_exercises:
+            for evid in plan["kept_exercises"]:
                 conn.execute(
                     "UPDATE exercise_versions SET origin = 'legacy_pack' WHERE exercise_version_id = ?",
                     (evid,),
@@ -1840,6 +1890,9 @@ class ForgeService:
                     conn.execute(f"DELETE FROM source_chunks WHERE source_id IN ({placeholders})", batch)
                     conn.execute(f"DELETE FROM sources WHERE source_id IN ({placeholders})", batch)
                 conn.execute("INSERT INTO source_chunks_fts(source_chunks_fts) VALUES ('rebuild')")
+
+        kept_preloaded_skills = plan["kept_skills"]
+        kept_preloaded_exercises = plan["kept_exercises"]
 
         learner = self.get_active_learner()
         if learner is not None and (delete_skills or delete_exercises or delete_sources):
@@ -2782,6 +2835,10 @@ class ForgeService:
                 raise ValidationError(f"submission_content exceeds maximum size ({MAX_SUBMISSION_BYTES} bytes).")
             files_map = {entry_file: raw_text}
 
+        is_executable = resolve_trusted_template(exercise) != "manual"
+        if is_executable and exercise.starter_files and files_map == dict(exercise.starter_files):
+            raise ValidationError("Submission is identical to the starter files; change the code before submitting.")
+
         if attempt.state == AttemptState.ACTIVE:
             digest = hashlib.sha256(
                 json.dumps(sorted(files_map.items()), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -2833,18 +2890,19 @@ class ForgeService:
                 f"Attempt '{attempt_id}' in state '{attempt.state.value}' cannot be submitted."
             )
 
+        # Prepare before EVALUATING is persisted: a prepare failure leaves the attempt SUBMITTED and resubmittable.
+        ws = self.controller.prepare(exercise, files_map) if is_executable else None
+
         eval_state = transition_attempt_state(attempt.state, AttemptState.EVALUATING)
         attempt = attempt.model_copy(update={"state": eval_state, "updated_at": _now_iso()})
         self.repo.upsert(attempt)
 
-        is_executable = resolve_trusted_template(exercise) != "manual"
         run_obj: models.Run | None = None
         if is_executable:
             cancel_event = threading.Event()
             with self._runs_lock:
                 self._active_cancel_events[attempt_id] = cancel_event
             try:
-                ws = self.controller.prepare(exercise, files_map)
                 try:
                     run_obj = self.controller.run(
                         ws,

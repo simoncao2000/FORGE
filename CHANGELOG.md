@@ -12,6 +12,7 @@ All notable changes to FORGE are documented in this file.
 - **Dashboard read endpoints:** `GET /api/v1/activity` (paged, newest first), `GET /api/v1/sessions` (paged, newest first), and `GET /api/v1/agent/status`.
 
 ### Fixed
+- **Curriculum integrity:** agent-authored executable exercises must fail on their unsolved starter (no vacuous suites minting verified mastery) and unchanged-starter submissions are rejected; purge recomputes its keep-set inside the write transaction, keeps referenced prerequisites/objectives/task-plan skills, and skips the backup when nothing would be deleted; failed `prepare` no longer strands attempts in `evaluating`; concurrent `add_prerequisite` cycle check runs under the write lock; test-case size and `file_allowlist` count are capped; migration `005` backfills `origin='agent'` and downgrades unrunnable legacy exercises to manual.
 - Excluded `hints` (alongside hidden tests and reference solutions) from `_public_exercise_dict` so hints are only accessible via `request_attempt_hint`.
 - Blocked `save_draft`, `request_attempt_hint`, and `submit_attempt` on closed sessions.
 - Restricted `propose_assessment` strictly to qualitative (`manual`) exercises.

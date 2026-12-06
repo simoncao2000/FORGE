@@ -33,3 +33,12 @@ FORGE originally shipped 8 preloaded YAML curriculum packs (`content/packs/`, 50
 - Agents can teach any engineering topic from scratch while preserving FORGE's BKT, mastery policy, spaced review, and isolated execution guarantees unchanged.
 - Existing learners upgrading from pre-1.2 databases keep all historical evidence intact and opt into purging unused preloaded content via `forge content purge-preloaded --yes` with an automatic backup.
 - `content/fixtures/` (`ml_synthetic_events.csv`, `sample.pdf`) remains in-repo for the Section 7.5 ML Learning Lab (`A30`) and optional `pypdfium2` real-library verification (`A24`).
+
+## Integrity amendments (post-review)
+
+- **Mandatory negative case.** An agent-authored executable exercise is only quarantined if the unsolved starter files (or an explicit `negative_solution`) fail assertions, compile, or runtime. A suite the starter already passes is vacuous and is rejected at `create_exercise`, so it can never mint `verified_execution` mastery. Exercises with neither starter files nor a negative solution are rejected.
+- **Submission equal to starter is rejected** at `submit_attempt` with a validation error (before any state change), so no BKT credit can come from an unchanged starter.
+- **Purge is atomic.** The keep-set is recomputed inside the `BEGIN IMMEDIATE` write transaction that deletes, after the backup, so an attempt started concurrently is never deleted. A purge that would delete nothing writes no backup. Skills referenced by `skill_prerequisites` of surviving skills, learner/session learning objectives, and session task plans are kept.
+- **Migration 005** marks exercises with ids starting `agent-` as `origin='agent'` and downgrades legacy executable exercises with no inline tests or no file allowlist to manual, so missions stop recommending them and open attempts can finish.
+- **Recoverable submits.** `controller.prepare` runs before `EVALUATING` is persisted; a failure leaves the attempt resubmittable.
+- **Caps.** Each hidden/public test case is limited to 64 KiB and `file_allowlist` to 32 entries.

@@ -295,15 +295,17 @@ def test_a22_agent_judgment_cannot_claim_or_override_verification(
 
     # Tests decide executable work: an agent cannot replace a runner-decided grade.
     def _passing_quarantine(_ws: object, _ex: object, *, attempt_id: str, **_kw: object) -> Run:
+        unsolved = bool(_ex.starter_files) and _ws == dict(_ex.starter_files)  # type: ignore[attr-defined]
         return Run(
             run_id="run-q", attempt_id=attempt_id, runner_identity="fake", fixture_version="f1",
             suite_version="s1", verification_kind=VerificationKind.VERIFIED_EXECUTION,
-            outcome=RunOutcome.PASSED, exit_reason="passed", passed_tests=1,
+            outcome=RunOutcome.FAILED_ASSERTIONS if unsolved else RunOutcome.PASSED,
+            exit_reason="passed", passed_tests=1,
             total_tests=1, stdout_excerpt="", stderr_excerpt="", elapsed_ms=5,
             created_at="2026-01-15T12:00:00+00:00",
         )
 
-    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, _files: None)
+    monkeypatch.setattr(svc.controller, "prepare", lambda _ex, files: dict(files))
     monkeypatch.setattr(svc.controller, "run", _passing_quarantine)
     created = svc.create_exercise(
         agent_client="agent-a",

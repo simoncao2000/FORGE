@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from forge_core.config import RunnerConfig
-from forge_core.domain.models import ExerciseVersion, RunOutcome, VerificationKind
+from forge_core.domain.models import ContentOrigin, ExerciseVersion, RunOutcome, VerificationKind
 from forge_core.errors import QuarantineError, SecurityError, ValidationError
 from forge_core.runner.controller import (
     TRUSTED_TEMPLATES,
@@ -230,6 +230,20 @@ def validate_exercise_quarantine(
         resolved_negative = dict(negative_solution_files)
     elif neg_ref is not None and pack_dir is not None:
         resolved_negative = _load_solution_files(exercise, pack_dir, neg_ref, "negative_solution_ref")
+    elif exercise.origin == ContentOrigin.AGENT:
+        # Agent-authored suites must prove they can fail: the unsolved starter is the mandatory negative case.
+        if not exercise.starter_files:
+            raise QuarantineError(
+                f"Quarantine rejected '{exercise.exercise_version_id}': executable agent exercises require "
+                "starter_files or negative_solution so the suite is shown to fail an unsolved attempt.",
+                details={"exercise_version_id": exercise.exercise_version_id},
+            )
+        if dict(exercise.starter_files) == dict(resolved_solution):
+            raise QuarantineError(
+                f"Quarantine rejected '{exercise.exercise_version_id}': starter files equal the reference solution.",
+                details={"exercise_version_id": exercise.exercise_version_id},
+            )
+        resolved_negative = dict(exercise.starter_files)
 
     if resolved_negative is not None:
         try:
@@ -254,8 +268,8 @@ def validate_exercise_quarantine(
             RunOutcome.RUNTIME_ERROR,
         ):
             raise QuarantineError(
-                f"Quarantine rejected '{exercise.exercise_version_id}': negative_solution_ref must fail "
-                f"assertions, compile, or runtime, got '{neg_run.outcome.value}'.",
+                f"Quarantine rejected '{exercise.exercise_version_id}': the negative case (negative_solution_ref, "
+                f"negative_solution, or unsolved starter) must fail assertions, compile, or runtime, got '{neg_run.outcome.value}'.",
                 details={"exercise_version_id": exercise.exercise_version_id, "outcome": neg_run.outcome.value},
             )
         checks.append("negative_solution_rejected")

@@ -42,3 +42,7 @@ Pinned Runner Images Built/Verified:
 ## Blocked / Environment Notes
 - All 32 conformance gates (`A01`–`A32`) run locally with zero external API keys required when Docker + pinned runner images are present.
 - Windows runtime execution was not tested on a native Windows host (path handling uses `pathlib.Path` + `PurePosixPath` cross-platform helpers).
+
+## Known issues
+
+- Pre-existing: the Postgres RLS runner echoes some stderr from the isolated container into run excerpts. Not changed by the curriculum integrity fixes.

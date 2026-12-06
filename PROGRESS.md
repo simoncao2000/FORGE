@@ -2,22 +2,24 @@
 
 Last updated: 2026-12-05
 Active branch: `main`
-Python toolchain: `/Users/sonminhnguyen/Documents/programming/forge/.venv/bin/python` (Python 3.13)
+Python toolchain: `/Users/sonminhnguyen/Documents/programming/forge/.venv/bin/python` (Python 3.13.13)
 Node toolchain: `v26.14.0`, `pnpm 10.33.0`
-Docker daemon: `28.4.0` (`forge-runner-polyglot:v1`, `forge-runner-rust:v1`, `postgres:16` verified)
+Docker daemon: `28.4.0`
 
-## Completed
-- [x] Phase 0 Foundation: Git repo, `.venv` + `requirements.lock`, `pyproject.toml`, `forge.example.yaml`, `errors.py`, `config.py`, `domain/`, SQLite `001_initial.sql` + FTS5, `EvidenceStore`, `ForgeRepository`, threat model & ADR-001
-- [x] Phase 1 Learning Engine: `graph.py` (`A06`), `bkt.py` (`A09`-`A11` + Hypothesis tests), `assistance.py` (`A07`-`A08`), `mastery.py` (`A12`-`A14`), `scheduler.py` (`A15`-`A16`), `evaluation.py`
-- [x] Phase 2 Tutor & Retrieval: `SourceIndex` (FTS5 + SSRF-safe fetch + `<untrusted_data>` framing), `ProviderGateway`, `Tutor`/`CurriculumPlanner`/`Assessor` (`A01`-`A03`, `A05`, `A22`)
-- [x] Phase 3 Isolated Runner: `docker/Dockerfile.{polyglot,rust}`, `scripts/setup_runners.py`, `isolation.py`, `controller.py`, `postgres_runner.py`, `quarantine.py` (`A17`-`A21`)
-- [x] Phase 4 Project-Aware Learning & Portfolio Export: read-only `indexer.py` (`A04`), `workflow.py` (`A26`), `export/portfolio.py` (`A27`)
-- [x] Phase 5 Curriculum Expansion & ML Lab: all 8 packs (`50` skills, all `18` executable/simulated/Postgres/Rust/PDFium labs quarantined & verified), `sample.pdf`, `ml_synthetic_events.csv`, `ml_lab.py` (`A23`-`A25`, `A30`)
-- Verified: `pytest` -> `90 passed, 1 skipped` (`test_a02_live_provider_smoke` blocked/skipped without live external API key)
+Pinned Runner Images Built/Verified:
+- `forge-runner-polyglot:v1` (`forge-runner-polyglot@sha256:5bcd1ebbcd9a9b59cdc630b64fc3fd1fda2d254348f100d0f28894e45725598d`)
+- `forge-runner-rust:v1` (`forge-runner-rust@sha256:42d0559e78ccc5132695fdc7214638fa44fcef2767912cf90cb2387107f0d196`)
+- `postgres:16` (`postgres@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d`)
 
-## In Progress (Wave 3 — Native Antigravity Subagents)
-- [ ] Wave 3A: Unified `ForgeService` (`services.py`), FastAPI loopback/CSRF server (`api/`), full `forge` CLI + `forge verify` (`cli/`), `scripts/measure_perf.py`, `A28`/`A29`/`A31` conformance & integration tests
-- [ ] Wave 3B: React + TypeScript + Vite SPA (`apps/web/`) with all 5 surfaces, EN/VI conceptual toggle, dark/light themes, offline UX, keyboard/ARIA accessibility tests (`A32`)
+## Completed (Phases 0–6 — v1 Complete)
+- [x] Phase 0 Foundation (`1432148`, `0ae1e19`): config, domain entities/events/FSMs, SQLite WAL+FTS5 schema (`001_initial.sql`), `EvidenceStore`, `ForgeRepository`, threat model, architecture overview, ADR-001, `AGENTS.md`, `FORGE_LEARNING.md`
+- [x] Phase 1 Learning Engine (`0ae1e19`): DAG validator (`A06`), BKT (`A09`-`A11` + Hypothesis property suite), Assistance FSM (`A07`-`A08`), Mastery policy & deterministic replay (`A12`-`A14`), DST-safe spaced review & recommendation scheduler (`A15`-`A16`), Section 14 evaluation metrics
+- [x] Phase 2 Tutor & Retrieval (`0ae1e19`): `SourceIndex` (FTS5 + SSRF-safe opt-in fetch + `<untrusted_data>` framing), `ProviderGateway` (`Fake`, `OpenAICompatible`, `Anthropic`), `Tutor`/`CurriculumPlanner`/`Assessor` (`A01`-`A03`, `A05`, `A22`)
+- [x] Phase 3 Isolated Runner (`55a4378`): Dockerfiles + `setup_runners.py`, `isolation.py`, `TrustedTestController`, `PostgresRLSRunner`, `quarantine.py`, ADR-002 (`A17`-`A21`, `A23`, `A25`)
+- [x] Phase 4 Project-Aware Learning & Portfolio Export (`55a4378`): read-only Git indexer (`A04`), handoff & diff import (`A26`), cited secret-redacted portfolio exporter (`A27`)
+- [x] Phase 5 Curriculum & ML Lab (`55a4378`): 8 curriculum packs (`50` skills, `18` quarantined runnable/simulated/Postgres/Rust/PDFium labs), `sample.pdf`, `ml_synthetic_events.csv`, `ml_lab.py` (`A23`-`A25`, `A30`)
+- [x] Phase 6 Application, UI, CLI & Release Gates: `ForgeService`, loopback/CSRF FastAPI server + static SPA serving, full `forge` CLI + `forge verify`, React 19 + TS + Vite SPA (`apps/web/`) with dark/light themes, EN/VI conceptual toggle, offline UX, `A32` accessibility suite, `README.md`, `traceability_matrix.md`, `performance_report.md` (`A28`-`A32`)
 
-## Upcoming (Gate 3)
-- [ ] Install editable package, build & test `apps/web/`, run `scripts/measure_perf.py`, `forge doctor`, `forge verify`, complete `README.md` + `docs/evaluation/traceability_matrix.md` + `docs/evaluation/performance_report.md`, and final commit.
+## Blocked / Environment Notes
+- `A02` live remote provider smoke test (`test_a02_live_provider_smoke`) is `BLOCKED` unless `FORGE_LIVE_PROVIDER_TEST=1` and remote API credentials + explicit consent are configured. In-process HTTP transport (`OpenAICompatibleProvider` & `AnthropicProvider`) passes locally.
+- Windows runtime execution was not tested on a native Windows host (path handling uses `pathlib.Path` + `PurePosixPath` cross-platform helpers).

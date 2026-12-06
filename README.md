@@ -4,7 +4,7 @@ Local-first engineering mentor pairing a deterministic Bayesian Knowledge Tracin
 
 ## Requirements & Toolchain
 
-- **Python:** 3.13 (`/Users/sonminhnguyen/Documents/programming/forge/.venv/bin/python`, SQLite3 with FTS5)
+- **Python:** 3.13 (`.venv/bin/python`, SQLite3 with FTS5)
 - **Web UI:** Node v26+ and `pnpm` (`apps/web/`)
 - **Container Isolation:** Docker daemon with `--network=none` and non-root execution (`forge-runner-polyglot:v1`, `forge-runner-rust:v1`, `postgres:16`)
 - **Platforms:** macOS (Apple Silicon verified) and Windows (`pathlib.Path` + `PurePosixPath` repo paths, `FORGE_HOME` / `%LOCALAPPDATA%\forge`)
@@ -75,7 +75,7 @@ Supported CLI operations (`SPEC.md` §10.2):
 
 ## Configuration & Privacy Defaults
 
-See [forge.example.yaml](file:///Users/sonminhnguyen/Documents/programming/forge/forge.example.yaml). Remote providers default to `active: null` and `consent_granted: false`. Never place API keys or tokens in `config.yaml`, exports, or `model_calls`; supply credentials via environment variables (`api_key_env`) only after explicit provider consent.
+See [forge.example.yaml](forge.example.yaml). Remote providers default to `active: null` and `consent_granted: false`. Never place API keys or tokens in `config.yaml`, exports, or `model_calls`; supply credentials via environment variables (`api_key_env`) only after explicit provider consent.
 
 ## Out of Scope (V2 Candidates)
 
@@ -83,10 +83,10 @@ Excluded from FORGE v1 (`SPEC.md` §16): trained logistic learner-model shadow e
 
 ## Key Documentation
 
-- [SPEC.md](file:///Users/sonminhnguyen/Documents/programming/forge/SPEC.md)
-- [Architecture Overview](file:///Users/sonminhnguyen/Documents/programming/forge/docs/architecture/overview.md)
-- [Threat Model](file:///Users/sonminhnguyen/Documents/programming/forge/docs/security/threat_model.md)
-- [Traceability Matrix (A01–A32)](file:///Users/sonminhnguyen/Documents/programming/forge/docs/evaluation/traceability_matrix.md)
-- [Performance Report (A31)](file:///Users/sonminhnguyen/Documents/programming/forge/docs/evaluation/performance_report.md)
-- [ADR-001: Modular Monolith & Event Ledger](file:///Users/sonminhnguyen/Documents/programming/forge/docs/decisions/001-modular-monolith-and-event-ledger.md)
-- [ADR-002: Isolated Black-Box Runner & BKT Policy](file:///Users/sonminhnguyen/Documents/programming/forge/docs/decisions/002-isolated-blackbox-runner-and-bkt-policy.md)
+- [SPEC.md](SPEC.md)
+- [Architecture Overview](docs/architecture/overview.md)
+- [Threat Model](docs/security/threat_model.md)
+- [Traceability Matrix (A01–A32)](docs/evaluation/traceability_matrix.md)
+- [Performance Report (A31)](docs/evaluation/performance_report.md)
+- [ADR-001: Modular Monolith & Event Ledger](docs/decisions/001-modular-monolith-and-event-ledger.md)
+- [ADR-002: Isolated Black-Box Runner & BKT Policy](docs/decisions/002-isolated-blackbox-runner-and-bkt-policy.md)

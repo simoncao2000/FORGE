@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-05
 Active branch: `main`
-Python toolchain: `/Users/sonminhnguyen/Documents/programming/forge/.venv/bin/python` (Python 3.13.13)
+Python toolchain: `.venv/bin/python` (Python 3.13.13)
 Node toolchain: `v26.14.0`, `pnpm 10.33.0`
 Docker daemon: `28.4.0`
 

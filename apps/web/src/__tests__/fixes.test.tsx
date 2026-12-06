@@ -102,7 +102,7 @@ describe("client (fix 5)", () => {
       const body = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status });
       if (path.includes("bootstrap")) return body({ csrf_token: "c", session_token: "s" });
       const n = fetchMock.mock.calls.filter((c) => !String(c[0]).includes("bootstrap")).length;
-      if (n === 1) return body({ error: { code: "FORGE_SECURITY_ERROR", message: "stale" } }, 403);
+      if (n === 1) return body({ error: { code: "FORGE_SECURITY_ERROR", message: "Missing or invalid X-Forge-CSRF token" } }, 403);
       if (n === 2) return body({ ok: true });
       void init;
       return body({ error: { code: "FORGE_VALIDATION_ERROR", message: "Bad timezone" } }, 422);

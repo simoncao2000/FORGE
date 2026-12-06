@@ -126,7 +126,9 @@ export class ForgeApiClient {
         ? envelope
         : Object.keys(detailObj).length > 0 ? detailObj : (parsed ?? {});
       const code = typeof errObj.code === "string" ? errObj.code : `HTTP_${response.status}`;
-      if (isMutating && response.status === 403 && code === "FORGE_SECURITY_ERROR" && !retried) {
+      const rejectedToken =
+        code === "FORGE_SECURITY_ERROR" && /X-Forge-(Session|CSRF)/i.test(String(errObj.message ?? ""));
+      if (isMutating && response.status === 403 && rejectedToken && !retried) {
         this.setAuthTokens("", "");
         await this.bootstrap();
         return this.request<T>(path, init, true);

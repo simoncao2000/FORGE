@@ -86,12 +86,17 @@ function AppShell() {
   const [ready, setReady] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const startSession = useCallback(() => {
     forgeApi
       .bootstrap()
+      .then(() => setBootError(null))
       .catch((e: unknown) => setBootError(errorMessage(e)))
       .finally(() => setReady(true));
   }, []);
+
+  useEffect(() => {
+    startSession();
+  }, [startSession]);
 
   const firstRoute = useRef(true);
   useEffect(() => {
@@ -187,6 +192,7 @@ function AppShell() {
                   role="alert"
                   title="Could not start a FORGE session"
                   description={`${bootError} Changes will be retried when you act.`}
+                  endContent={<Button label="Retry" variant="ghost" onClick={startSession} />}
                 />
               </div>
             ) : null}

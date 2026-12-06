@@ -32,10 +32,16 @@ export function Activity() {
   const [moreError, setMoreError] = useState<string | null>(null);
   const newestSeq = useRef(0);
   const loadingMore = useRef(false);
+  // Bumped by every reload and on unmount; a load-more response from an older epoch is dropped.
+  const epoch = useRef(0);
+
+  useEffect(() => () => { epoch.current += 1; }, []);
 
   const loadFirst = useCallback(async () => {
+    const mine = ++epoch.current;
     try {
       const res = await forgeApi.getActivity({ limit: PAGE });
+      if (mine !== epoch.current) return;
       setItems(res.items);
       setHasMore(res.has_more);
       setNextBefore(res.next_before);
@@ -43,7 +49,7 @@ export function Activity() {
       setError(null);
       setMoreError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (mine === epoch.current) setError(errorMessage(e));
     }
   }, []);
 
@@ -73,14 +79,16 @@ export function Activity() {
   const loadMore = async () => {
     if (nextBefore === null || loadingMore.current) return;
     loadingMore.current = true;
+    const mine = epoch.current;
     try {
       const res = await forgeApi.getActivity({ limit: PAGE, before: nextBefore });
+      if (mine !== epoch.current) return;
       setItems((prev) => appendUnique(prev ?? [], res.items));
       setHasMore(res.has_more);
       setNextBefore(res.next_before);
       setMoreError(null);
     } catch (e) {
-      setMoreError(errorMessage(e));
+      if (mine === epoch.current) setMoreError(errorMessage(e));
     } finally {
       loadingMore.current = false;
     }

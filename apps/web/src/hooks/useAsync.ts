@@ -11,33 +11,31 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error";
 }
 
+interface Settled<T> {
+  key: string;
+  tick: number;
+  data: T | null;
+  error: string | null;
+}
+
 /** Runs `load` on mount and whenever `key` changes; stale responses are dropped. */
 export function useAsync<T>(load: () => Promise<T>, key: string): AsyncState<T> {
-  const [data, setData] = useState<T | null>(null);
-  const [dataKey, setDataKey] = useState(key);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Result, error and the key/tick they belong to live together, so none can leak across keys.
+  const [settled, setSettled] = useState<Settled<T> | null>(null);
   const [tick, setTick] = useState(0);
   const loadRef = useRef(load);
   loadRef.current = load;
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     loadRef
       .current()
       .then((value) => {
-        if (cancelled) return;
-        setData(value);
-        setDataKey(key);
-        setError(null);
+        if (!cancelled) setSettled({ key, tick, data: value, error: null });
       })
       .catch((e: unknown) => {
-        if (!cancelled) setError(errorMessage(e));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (cancelled) return;
+        setSettled((prev) => ({ key, tick, data: prev?.key === key ? prev.data : null, error: errorMessage(e) }));
       });
     return () => {
       cancelled = true;
@@ -45,7 +43,12 @@ export function useAsync<T>(load: () => Promise<T>, key: string): AsyncState<T> 
   }, [key, tick]);
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
-  // Data from a previous key must never show under the new key.
-  const stale = dataKey !== key;
-  return { data: stale ? null : data, error, loading: loading || stale, reload };
+  const sameKey = settled !== null && settled.key === key;
+  const current = sameKey && settled.tick === tick ? settled : null;
+  return {
+    data: sameKey ? settled.data : null,
+    error: current?.error ?? null,
+    loading: current === null,
+    reload,
+  };
 }

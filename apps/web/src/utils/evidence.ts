@@ -1,7 +1,12 @@
 import type { AttemptRecord, GradeRecord, RunRecord, VerificationKind } from "../types";
 
+const codeUnitCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
 function byCreated<T extends { created_at: string }>(a: T, b: T, idA: string, idB: string): number {
-  return a.created_at.localeCompare(b.created_at) || idA.localeCompare(idB);
+  const ta = Date.parse(a.created_at);
+  const tb = Date.parse(b.created_at);
+  const byTime = Number.isNaN(ta) || Number.isNaN(tb) ? codeUnitCompare(a.created_at, b.created_at) : ta - tb;
+  return byTime || codeUnitCompare(idA, idB);
 }
 
 /** Latest non-superseded grade per attempt. List order from the API is by UUID, so sort here. */
@@ -28,7 +33,8 @@ export function evidenceKind(
   grade: GradeRecord | undefined,
   run: RunRecord | undefined,
 ): VerificationKind | null {
-  return grade?.evidence_source ?? run?.verification_kind ?? null;
+  if (!grade) return null;
+  return grade.evidence_source ?? run?.verification_kind ?? null;
 }
 
 export function attemptTime(a: AttemptRecord): string {

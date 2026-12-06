@@ -5,11 +5,15 @@ All notable changes to FORGE are documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Dashboard rebuild ("quiet ledger"):** new agent-first web UI on pinned Astryx (`@astryxdesign/core` 0.7.19, `@stylexjs/stylex` 0.19.2) behind `apps/web/src/ui/`. Views: Overview, Activity (live-polling timeline), Skill map (prerequisite DAG plus outline), Mastery & gaps, Reviews (month calendar), Projects with session history, Evidence with portfolio export, Settings. Light/dark themes, keyboard shortcuts, empty states with copyable agent prompts. Unassessed skills show as unassessed, never 0%.
 - **Agent-authored curriculum (empty by default):** New installs start with `0` skills and `0` exercises; SQLite is the sole curriculum store ([ADR-004](docs/decisions/004-agent-authored-curriculum.md), migration `004_agent_authored_curriculum.sql`).
 - **Curriculum authoring tools (`forge mcp` / `forge tool`, 31 tools total):** `forge_upsert_skill`, `forge_add_prerequisite`, `forge_remove_prerequisite`, `forge_create_exercise` (quarantined via `validate_exercise_quarantine`, hash-frozen tests, immutable once attempts exist, superseding versions), `forge_set_learning_objectives`, `forge_list_activity`, and `forge_list_sessions`.
 - **Evidence attribution for agent-authored tests:** Learner code passing agent-authored frozen tests in verified isolation records `verified_execution` with `test_author` attached to runs, grades, events, and portfolio exports.
 - **Safe preloaded content migration:** `forge content purge-preloaded` (`--dry-run` default, `--yes` writes an atomic backup via `backup_data`, deletes untouched legacy rows, preserves all rows with learner history marked `legacy_pack`, idempotent).
 - **Dashboard read endpoints:** `GET /api/v1/activity` (paged, newest first), `GET /api/v1/sessions` (paged, newest first), and `GET /api/v1/agent/status`.
+
+### Removed
+- Dashboard exercise workspace, interview arena, ML lab view (synthetic data), project mutation UI, i18n table, and their client methods. Solving and grading happen in the agent.
 
 ### Fixed
 - **Curriculum integrity:** agent-authored executable exercises must fail on their unsolved starter (no vacuous suites minting verified mastery) and unchanged-starter submissions are rejected; purge recomputes its keep-set inside the write transaction, keeps referenced prerequisites/objectives/task-plan skills, and skips the backup when nothing would be deleted; failed `prepare` no longer strands attempts in `evaluating`; concurrent `add_prerequisite` cycle check runs under the write lock; test-case size and `file_allowlist` count are capped; migration `005` backfills `origin='agent'` and downgrades unrunnable legacy exercises to manual.

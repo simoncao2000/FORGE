@@ -1,6 +1,16 @@
-export type ThemeMode = "dark" | "light";
+export type ThemePreference = "system" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
 export type ExplanationLocale = "en" | "vi";
-export type SurfaceId = "mission" | "skills" | "project" | "interview" | "evidence";
+
+export type SectionId =
+  | "overview"
+  | "activity"
+  | "skills"
+  | "mastery"
+  | "reviews"
+  | "projects"
+  | "evidence"
+  | "settings";
 
 export type MasteryLabel =
   | "unassessed"
@@ -11,6 +21,7 @@ export type MasteryLabel =
 
 export type AssistanceMode = "tutor" | "practice" | "independent" | "build";
 export type HintLevel = "H0" | "H1" | "H2" | "H3" | "H4";
+
 export type SelfAttestation =
   | "independent"
   | "docs_only"
@@ -40,14 +51,13 @@ export interface HealthResponse {
   status: string;
   version: string;
   isolation_ready: boolean;
+  runner_mode?: string;
 }
 
-export interface LearnerProfile {
-  learner_id: string;
-  locale: string;
-  explanation_locale: ExplanationLocale;
-  timezone: string;
-  goals: string[];
+export interface AgentStatusResponse {
+  agent_client: string | null;
+  last_activity_at: string | null;
+  active: boolean;
 }
 
 export interface ForgeSettings {
@@ -59,14 +69,12 @@ export interface ForgeSettings {
     mode?: string;
     network?: boolean;
   };
-  [key: string]: unknown;
 }
 
 export interface BootstrapResponse {
   csrf_token: string;
   session_token: string;
-  learner: LearnerProfile;
-  config: ForgeSettings;
+  learner_initialized?: boolean;
 }
 
 export interface DoctorCheck {
@@ -98,12 +106,22 @@ export interface MissionTask {
 export interface ReviewItem {
   review_id?: string;
   skill_id: string;
+  skill_title?: string;
   due_local_date: string;
   due_utc?: string;
   timezone?: string;
   interval_index?: number;
   state: string;
+  due?: boolean;
   overdue_days?: number;
+  recommended_exercise_version_id?: string | null;
+}
+
+export interface DueReviewsResponse {
+  timezone: string;
+  today_local: string;
+  due: ReviewItem[];
+  upcoming: ReviewItem[];
 }
 
 export interface MissionResponse {
@@ -128,15 +146,56 @@ export interface MissionResponse {
     verification_kind?: VerificationKind;
     simulation_label?: string | null;
     occurred_at?: string;
-    [key: string]: unknown;
   }>;
   skills_needing_practice: Array<{
     skill_id: string;
     title?: string;
     status_label?: MasteryLabel;
     reason?: string;
-    [key: string]: unknown;
   }>;
+}
+
+export interface ActivityItem {
+  event_id: string;
+  sequence: number;
+  type: string;
+  skill: string | null;
+  session: string | null;
+  agent_client: string | null;
+  evidence_source: VerificationKind | string | null;
+  test_author?: string | null;
+  timestamp: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface ActivityResponse {
+  items: ActivityItem[];
+  next_before: number | null;
+  has_more: boolean;
+}
+
+export interface SessionSummary {
+  id: string;
+  session_id: string;
+  project_id: string | null;
+  project_alias: string | null;
+  stage: SessionStage | string;
+  state: string;
+  budget_minutes: number;
+  started_at: string;
+  updated_at?: string | null;
+  completed_at?: string | null;
+  agent_client: string | null;
+  context_summary: string;
+  objectives_count: number;
+  attempts_count: number;
+}
+
+export interface SessionsResponse {
+  sessions: SessionSummary[];
+  next_before: string | null;
+  has_more: boolean;
 }
 
 export interface SkillLocation {
@@ -152,6 +211,9 @@ export interface SkillSummary {
   title: string;
   description: string;
   track: string;
+  difficulty?: number;
+  origin?: string;
+  author?: string | null;
   is_practical: boolean;
   status_label: MasteryLabel;
   p: number | null;
@@ -171,15 +233,15 @@ export interface SkillEdge {
 
 export interface SkillsListResponse {
   skills: SkillSummary[];
+  tracks: string[];
   edges: SkillEdge[];
+  calibration_disclaimer?: string;
 }
 
 export interface ExerciseVersion {
   exercise_version_id: string;
   exercise_id: string;
   skill_id: string;
-  skill_version?: number;
-  version?: number;
   kind: string;
   difficulty: number;
   expected_minutes: number;
@@ -188,8 +250,7 @@ export interface ExerciseVersion {
   simulation_label?: string | null;
   prompt: string;
   prompt_vi?: string | null;
-  starter_code?: string | null;
-  hints?: Record<string, string>;
+  author?: string | null;
   is_diagnostic?: boolean;
   is_transfer?: boolean;
   is_recall?: boolean;
@@ -202,6 +263,7 @@ export interface BktHistoryEntry {
   p_after?: number | null;
   explanation: string;
   event_type?: string;
+  evidence_source?: VerificationKind | string | null;
 }
 
 export interface SkillDetailResponse {
@@ -279,44 +341,6 @@ export interface ProjectDetailResponse {
   sources: ProjectSourceRecord[];
 }
 
-export interface DiffHunk {
-  path: string;
-  header: string;
-  added_lines: number;
-  removed_lines: number;
-  excerpt: string;
-}
-
-export interface GuidedReviewPrompt {
-  prompt_id: string;
-  path: string;
-  question: string;
-  focus: string;
-  hunk_header?: string | null;
-}
-
-export interface ImportDiffResponse {
-  commit_sha: string;
-  reported_evidence: {
-    label: string;
-    independently_verified: boolean;
-    raw_output?: string | null;
-  };
-  guided_review_prompts: GuidedReviewPrompt[];
-  transfer_exercise: ExerciseVersion;
-  hunks: DiffHunk[];
-}
-
-export interface SessionRecord {
-  session_id: string;
-  project_id?: string | null;
-  budget_minutes: number;
-  stage: SessionStage;
-  state: string;
-  agent_client?: string | null;
-  context_summary?: string;
-}
-
 export interface AttemptRecord {
   attempt_id: string;
   session_id?: string | null;
@@ -327,11 +351,11 @@ export interface AttemptRecord {
   highest_hint_level: HintLevel;
   solution_revealed: boolean;
   state: string;
-  draft_content: string;
-  submission_content?: string | null;
   self_attestation: SelfAttestation;
   docs_policy: string;
   assessment_kind: string;
+  started_at?: string;
+  submitted_at?: string | null;
 }
 
 export interface RunRecord {
@@ -340,6 +364,7 @@ export interface RunRecord {
   runner_identity: string;
   verification_kind: VerificationKind;
   simulation_label?: string | null;
+  test_author?: string | null;
   outcome: string;
   exit_reason: string;
   passed_tests: number;
@@ -347,6 +372,7 @@ export interface RunRecord {
   stdout_excerpt: string;
   stderr_excerpt: string;
   elapsed_ms: number;
+  started_at?: string;
 }
 
 export interface RubricItemResult {
@@ -371,42 +397,7 @@ export interface GradeRecord {
   model_opinion?: string | null;
   observed_facts: string[];
   evidence_source?: VerificationKind;
-}
-
-export interface SubmitAttemptResponse {
-  attempt: AttemptRecord;
-  run?: RunRecord | null;
-  grade?: GradeRecord | null;
-  mastery?: {
-    skill_id: string;
-    policy_state: MasteryLabel;
-    p: number;
-    last_explanation?: string;
-  } | null;
-}
-
-export interface HintResponse {
-  attempt: AttemptRecord;
-  hint_level: HintLevel;
-  hint_text: string;
-  conversion_required?: boolean;
-}
-
-export interface InterviewScenario {
-  scenario_id: string;
-  category: string;
-  title: string;
-  description: string;
-  skill_id?: string;
-  exercise_version_id?: string;
-  default_minutes?: number;
-}
-
-export interface InterviewStartResponse {
-  session?: SessionRecord;
-  attempt: AttemptRecord;
-  exercise: ExerciseVersion;
-  scenario?: InterviewScenario;
+  graded_at?: string;
 }
 
 export interface MetricRate {
@@ -440,6 +431,8 @@ export interface EvidenceResponse {
   runs: RunRecord[];
   grades: GradeRecord[];
   decisions: DecisionRecord[];
+  masteries: Array<Record<string, unknown>>;
+  reviews: ReviewItem[];
   evaluation: EvidenceEvaluation;
 }
 
@@ -458,37 +451,4 @@ export interface PortfolioExportResponse {
   json_data: Record<string, unknown>;
   claims: PortfolioClaim[];
   redaction_count: number;
-}
-
-export interface MLLabResult {
-  synthetic: boolean;
-  disclaimer: string;
-  bkt_trace: Array<{
-    step: number;
-    label: string;
-    assessment_kind: string;
-    p_before: number;
-    correct: boolean;
-    manual_posterior: number;
-    manual_updated_p: number;
-    code_posterior: number;
-    code_updated_p: number;
-    matches_code: boolean;
-    explanation: string;
-  }>;
-  models: Record<
-    string,
-    {
-      model_name: string;
-      accuracy: number;
-      log_loss: number;
-      brier_score: number;
-      confusion_matrix: number[][];
-      positive_predictions: number;
-      mean_predicted_prob: number;
-    }
-  >;
-  train_count: number;
-  test_count: number;
-  why_they_differ: string[];
 }

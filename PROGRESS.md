@@ -39,6 +39,10 @@ Pinned Runner Images Built/Verified:
 - [x] Security & review hardening: excluded `hints` from `_public_exercise_dict`, enforced closed-session guards on draft/hint/submit, restricted `propose_assessment` to qualitative exercises, bounded tool inputs, tagged `SOLUTION_REVEALED` with `agent_client`, fixed `forge tool` string arg parsing
 - [x] Docs: ADR-004, updated `skills/forge/SKILL.md`, `SPEC.md`, `README.md`, `docs/agents/SETUP.md`, `CHANGELOG.md`
 
+## Dashboard Rebuild (v1.2.0-dev)
+- `apps/web` rebuilt on Astryx; 8 views, light/dark, empty states per view, no demo data. Verified against a real API seeded through `forge tool` (incl. a Docker-run `verified_execution` attempt and scheduled review). Screens at 320/768/1024/1440, both themes, plus fresh-home empty states.
+- Not built: command palette (`⌘K`), project import/approval/handoff UI (agent-driven now).
+
 ## Blocked / Environment Notes
 - All 32 conformance gates (`A01`–`A32`) run locally with zero external API keys required when Docker + pinned runner images are present.
 - Windows runtime execution was not tested on a native Windows host (path handling uses `pathlib.Path` + `PurePosixPath` cross-platform helpers).

@@ -80,6 +80,12 @@ pnpm build
 
 When `apps/web/dist` is built, `forge serve` serves the SPA directly alongside the API on `http://127.0.0.1:8420`.
 
+The dashboard is a read-mostly logbook for what your agent did: Overview, Activity, Skill map, Mastery & gaps, Reviews, Projects, Evidence and Settings. Light and dark themes, keyboard shortcuts (`?` lists them). A fresh install is empty; each view shows a prompt to give your agent. Built on [Astryx](https://github.com/facebook/astryx) (pinned, behind `apps/web/src/ui/`).
+
+![Overview with seeded data](docs/screenshots/dashboard-overview-light.png)
+![Skill map, dark theme](docs/screenshots/dashboard-skill-map-dark.png)
+![Empty first-run state](docs/screenshots/dashboard-empty.png)
+
 ## CLI Reference
 
 ```bash

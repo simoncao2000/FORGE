@@ -1,35 +1,30 @@
 import type {
-  AttemptRecord,
+  ActivityItem,
+  ActivityResponse,
+  AgentStatusResponse,
   BktHistoryEntry,
   BootstrapResponse,
   DecisionRecord,
   DoctorCheck,
   DoctorResponse,
+  DueReviewsResponse,
   EvidenceResponse,
   ExerciseVersion,
   ForgeSettings,
   HealthResponse,
-  HintLevel,
-  HintResponse,
-  ImportDiffResponse,
-  InterviewScenario,
-  InterviewStartResponse,
   MissionResponse,
   MissionTask,
-  MLLabResult,
   PortfolioExportResponse,
   ProjectDetailResponse,
   ProjectRecord,
   ReviewItem,
-  SelfAttestation,
-  SessionRecord,
-  SessionStage,
+  SessionSummary,
+  SessionsResponse,
   SkillDetailResponse,
   SkillEdge,
   SkillLocation,
   SkillsListResponse,
   SkillSummary,
-  SubmitAttemptResponse,
 } from "../types";
 
 export class ForgeApiError extends Error {
@@ -62,6 +57,9 @@ function normalizeSkillSummary(rawItem: unknown, defaultDisclaimer = ""): SkillS
     title: String(s.title ?? s.skill_id ?? ""),
     description: String(s.description ?? ""),
     track: String(s.track ?? ""),
+    difficulty: typeof s.difficulty === "number" ? s.difficulty : undefined,
+    origin: typeof s.origin === "string" ? s.origin : undefined,
+    author: typeof s.author === "string" ? s.author : null,
     is_practical: Boolean(s.is_practical ?? true),
     status_label: (s.status_label ?? s.display_label ?? "unassessed") as SkillSummary["status_label"],
     p: typeof s.p === "number" ? s.p : null,
@@ -103,20 +101,11 @@ export class ForgeApiClient {
       headers.set("Content-Type", "application/json");
     }
     if (isMutating) {
-      if (this.csrfToken) {
-        headers.set("X-Forge-CSRF", this.csrfToken);
-      }
-      if (this.sessionToken) {
-        headers.set("X-Forge-Session", this.sessionToken);
-      }
+      if (this.csrfToken) headers.set("X-Forge-CSRF", this.csrfToken);
+      if (this.sessionToken) headers.set("X-Forge-Session", this.sessionToken);
     }
 
-    const response = await fetch(path, {
-      ...init,
-      method,
-      headers,
-    });
-
+    const response = await fetch(path, { ...init, method, headers });
     const text = await response.text();
     let parsed: RawRecord | null = null;
     if (text) {
@@ -149,6 +138,7 @@ export class ForgeApiClient {
       status: String(raw.status ?? "ok"),
       version: String(raw.version ?? "1.0.0"),
       isolation_ready: Boolean(raw.isolation_ready ?? raw.runner_available ?? false),
+      runner_mode: typeof raw.runner_mode === "string" ? raw.runner_mode : undefined,
     };
   }
 
@@ -156,6 +146,84 @@ export class ForgeApiClient {
     const data = await this.request<BootstrapResponse>("/api/v1/session/bootstrap");
     this.setAuthTokens(data.csrf_token || "", data.session_token || "");
     return data;
+  }
+
+  async getAgentStatus(): Promise<AgentStatusResponse> {
+    const raw = asRecord(await this.request<RawRecord>("/api/v1/agent/status"));
+    return {
+      agent_client: typeof raw.agent_client === "string" ? raw.agent_client : null,
+      last_activity_at: typeof raw.last_activity_at === "string" ? raw.last_activity_at : null,
+      active: Boolean(raw.active),
+    };
+  }
+
+  async getActivity(params: {
+    limit?: number;
+    before?: number | string;
+    since?: number;
+    type?: string;
+    skillId?: string;
+  } = {}): Promise<ActivityResponse> {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.before !== undefined && params.before !== "") qs.set("before", String(params.before));
+    if (params.since !== undefined) qs.set("since", String(params.since));
+    if (params.type) qs.set("type", params.type);
+    if (params.skillId) qs.set("skill_id", params.skillId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = asRecord(await this.request<RawRecord>(`/api/v1/activity${suffix}`));
+    const items: ActivityItem[] = asArray<RawRecord>(raw.items).map((item) => ({
+      event_id: String(item.event_id ?? ""),
+      sequence: Number(item.sequence ?? 0),
+      type: String(item.type ?? ""),
+      skill: typeof item.skill === "string" ? item.skill : null,
+      session: typeof item.session === "string" ? item.session : null,
+      agent_client: typeof item.agent_client === "string" ? item.agent_client : null,
+      evidence_source: typeof item.evidence_source === "string" ? item.evidence_source : null,
+      test_author: typeof item.test_author === "string" ? item.test_author : null,
+      timestamp: String(item.timestamp ?? ""),
+      summary: String(item.summary ?? ""),
+      payload: asRecord(item.payload),
+    }));
+    return {
+      items,
+      next_before: typeof raw.next_before === "number" ? raw.next_before : null,
+      has_more: Boolean(raw.has_more),
+    };
+  }
+
+  async getSessions(params: {
+    limit?: number;
+    before?: string;
+    projectId?: string;
+  } = {}): Promise<SessionsResponse> {
+    const qs = new URLSearchParams();
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.before) qs.set("before", params.before);
+    if (params.projectId) qs.set("project_id", params.projectId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = asRecord(await this.request<RawRecord>(`/api/v1/sessions${suffix}`));
+    const sessions: SessionSummary[] = asArray<RawRecord>(raw.sessions).map((s) => ({
+      id: String(s.id ?? s.session_id ?? ""),
+      session_id: String(s.session_id ?? s.id ?? ""),
+      project_id: typeof s.project_id === "string" ? s.project_id : typeof s.project === "string" ? s.project : null,
+      project_alias: typeof s.project_alias === "string" ? s.project_alias : null,
+      stage: String(s.stage ?? "diagnose"),
+      state: String(s.state ?? "active"),
+      budget_minutes: Number(s.budget_minutes ?? 30),
+      started_at: String(s.started_at ?? s.started ?? ""),
+      updated_at: typeof s.updated_at === "string" ? s.updated_at : null,
+      completed_at: typeof s.completed_at === "string" ? s.completed_at : typeof s.completed === "string" ? s.completed : null,
+      agent_client: typeof s.agent_client === "string" ? s.agent_client : null,
+      context_summary: String(s.context_summary ?? ""),
+      objectives_count: Number(s.objectives_count ?? 0),
+      attempts_count: Number(s.attempts_count ?? 0),
+    }));
+    return {
+      sessions,
+      next_before: typeof raw.next_before === "string" ? raw.next_before : null,
+      has_more: Boolean(raw.has_more),
+    };
   }
 
   async getDoctor(): Promise<DoctorResponse> {
@@ -178,7 +246,10 @@ export class ForgeApiClient {
         {
           name: "runner_isolation",
           status: isoObj.available ? "pass" : "blocked",
-          detail: String(isoObj.reason || (isoObj.available ? "Container isolation ready" : "Isolation unavailable")),
+          detail: String(
+            isoObj.reason ||
+              (isoObj.available ? "Container isolation ready" : "Isolation unavailable"),
+          ),
           remediation: typeof isoObj.remediation === "string" ? isoObj.remediation : undefined,
         },
       ];
@@ -197,12 +268,13 @@ export class ForgeApiClient {
   }
 
   async getMission(params: {
-    minutes: number;
+    minutes?: number;
     projectId?: string;
     overrideBlocked?: boolean;
-  }): Promise<MissionResponse> {
+  } = {}): Promise<MissionResponse> {
+    const minutes = params.minutes ?? 60;
     const qs = new URLSearchParams({
-      minutes: String(params.minutes),
+      minutes: String(minutes),
       override_blocked: String(Boolean(params.overrideBlocked)),
     });
     if (params.projectId) qs.set("project_id", params.projectId);
@@ -224,7 +296,6 @@ export class ForgeApiClient {
     const projSrc = asRecord(raw.project_progress ?? raw.project_completion);
     const learnSrc = asRecord(raw.learning_progress);
     const rawPractice = asArray<RawRecord>(raw.skills_needing_practice).map((item) => ({
-      ...item,
       skill_id: String(item.skill_id ?? ""),
       title: typeof item.title === "string" ? item.title : undefined,
       status_label: (item.status_label ?? item.display_label ?? "unassessed") as SkillSummary["status_label"],
@@ -232,7 +303,7 @@ export class ForgeApiClient {
     }));
 
     return {
-      budget_minutes: Number(raw.budget_minutes ?? raw.available_minutes ?? params.minutes),
+      budget_minutes: Number(raw.budget_minutes ?? raw.available_minutes ?? minutes),
       tasks,
       due_reviews: asArray<ReviewItem>(raw.due_reviews),
       project_progress: {
@@ -265,8 +336,9 @@ export class ForgeApiClient {
       from_skill_id: String(e.from_skill_id ?? e.from ?? ""),
       to_skill_id: String(e.to_skill_id ?? e.to ?? ""),
     }));
+    const tracks = asArray<string>(raw.tracks);
 
-    return { skills, edges };
+    return { skills, tracks, edges, calibration_disclaimer: defaultDisclaimer };
   }
 
   async getSkillDetail(skillId: string): Promise<SkillDetailResponse> {
@@ -301,6 +373,15 @@ export class ForgeApiClient {
     const historyRaw = raw.history ?? raw.bkt_events;
     const history: BktHistoryEntry[] = asArray<RawRecord>(historyRaw).map((entry) => {
       const payload = asRecord(entry.payload);
+      const gradeObj = asRecord(payload.grade);
+      const src =
+        typeof entry.evidence_source === "string"
+          ? entry.evidence_source
+          : typeof gradeObj.evidence_source === "string"
+            ? gradeObj.evidence_source
+            : typeof payload.verification_kind === "string"
+              ? payload.verification_kind
+              : null;
       return {
         event_id: typeof entry.event_id === "string" ? entry.event_id : undefined,
         occurred_at: String(entry.occurred_at ?? ""),
@@ -320,6 +401,7 @@ export class ForgeApiClient {
           entry.explanation ?? payload.explanation ?? entry.event_type ?? "Event recorded",
         ),
         event_type: typeof entry.event_type === "string" ? entry.event_type : undefined,
+        evidence_source: src,
       };
     });
 
@@ -338,26 +420,23 @@ export class ForgeApiClient {
     };
   }
 
+  async getDueReviews(): Promise<DueReviewsResponse> {
+    const raw = asRecord(await this.request<RawRecord>("/api/v1/reviews/due"));
+    const today =
+      typeof raw.today_local === "string"
+        ? raw.today_local
+        : new Date().toISOString().slice(0, 10);
+    return {
+      timezone: typeof raw.timezone === "string" ? raw.timezone : "UTC",
+      today_local: today,
+      due: asArray<ReviewItem>(raw.due ?? raw.due_reviews),
+      upcoming: asArray<ReviewItem>(raw.upcoming),
+    };
+  }
+
   async listProjects(): Promise<ProjectRecord[]> {
     const res = await this.request<{ projects?: ProjectRecord[] } | ProjectRecord[]>("/api/v1/projects");
     return Array.isArray(res) ? res : (res.projects ?? []);
-  }
-
-  createProject(payload: { path: string; alias?: string }): Promise<ProjectDetailResponse | ProjectRecord> {
-    return this.request("/api/v1/projects", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  }
-
-  async refreshProject(projectId: string): Promise<ProjectDetailResponse> {
-    const raw = asRecord(
-      await this.request<RawRecord>(`/api/v1/projects/${encodeURIComponent(projectId)}/refresh`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      }),
-    );
-    return this.normalizeProjectDetail(raw);
   }
 
   async getProject(projectId: string): Promise<ProjectDetailResponse> {
@@ -388,203 +467,22 @@ export class ForgeApiClient {
     };
   }
 
-  approveProjectSkill(
-    projectId: string,
-    projectSkillId: string,
-    approved: boolean,
-  ): Promise<Record<string, unknown>> {
-    return this.request(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/skills/${encodeURIComponent(projectSkillId)}/approval`,
-      {
-        method: "POST",
-        body: JSON.stringify({ approved }),
-      },
-    );
-  }
-
-  createDecision(
-    projectId: string,
-    payload: {
-      question: string;
-      chosen_option: string;
-      alternatives: string[];
-      learner_rationale: string;
-      ticket_id?: string;
-    },
-  ): Promise<DecisionRecord> {
-    return this.request<DecisionRecord>(`/api/v1/projects/${encodeURIComponent(projectId)}/decisions`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  }
-
-  exportHandoff(
-    projectId: string,
-    payload: {
-      ticket_title: string;
-      problem_statement: string;
-      predictions: string[] | string;
-      permitted_paths: string[];
-      acceptance_criteria: string[];
-      risks: string[];
-    },
-  ): Promise<{ markdown: string }> {
-    const predictions = Array.isArray(payload.predictions)
-      ? payload.predictions
-      : payload.predictions
-          .split("\n")
-          .map((s) => s.trim())
-          .filter(Boolean);
-    return this.request<{ markdown: string }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/handoff`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          ...payload,
-          predictions,
-        }),
-      },
-    );
-  }
-
-  importDiff(
-    projectId: string,
-    payload: { commit_ref: string; reported_test_output?: string },
-  ): Promise<ImportDiffResponse> {
-    return this.request<ImportDiffResponse>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/import-diff`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      },
-    );
-  }
-
-  async createSession(payload: { budget_minutes: number; project_id?: string }): Promise<SessionRecord> {
-    const raw = await this.request<SessionRecord | { session: SessionRecord }>("/api/v1/sessions", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    return "session" in raw ? raw.session : raw;
-  }
-
-  advanceSessionStage(
-    sessionId: string,
-    payload: { stage: SessionStage; allow_skip?: boolean },
-  ): Promise<SessionRecord> {
-    return this.request<SessionRecord>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/stage`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  }
-
-  createAttempt(payload: {
-    exercise_version_id: string;
-    mode: string;
-    session_id?: string;
-    assessment_kind?: string;
-    docs_policy?: string;
-  }): Promise<{ attempt: AttemptRecord; exercise?: ExerciseVersion } | AttemptRecord> {
-    return this.request("/api/v1/attempts", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  }
-
-  saveDraft(attemptId: string, draftContent: string): Promise<AttemptRecord> {
-    return this.request<AttemptRecord>(`/api/v1/attempts/${encodeURIComponent(attemptId)}/draft`, {
-      method: "PUT",
-      body: JSON.stringify({ draft_content: draftContent }),
-    });
-  }
-
-  requestHint(
-    attemptId: string,
-    payload: { level: HintLevel; convert_to_assisted?: boolean },
-  ): Promise<HintResponse> {
-    return this.request<HintResponse>(`/api/v1/attempts/${encodeURIComponent(attemptId)}/hint`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  }
-
-  submitAttempt(
-    attemptId: string,
-    payload: {
-      submission_content: string;
-      self_attestation: SelfAttestation;
-      idempotency_key: string;
-    },
-  ): Promise<SubmitAttemptResponse> {
-    return this.request<SubmitAttemptResponse>(
-      `/api/v1/attempts/${encodeURIComponent(attemptId)}/submit`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      },
-    );
-  }
-
-  regradeAttempt(attemptId: string, reason?: string): Promise<SubmitAttemptResponse> {
-    return this.request<SubmitAttemptResponse>(
-      `/api/v1/attempts/${encodeURIComponent(attemptId)}/regrade`,
-      {
-        method: "POST",
-        body: JSON.stringify({ reason }),
-      },
-    );
-  }
-
-  cancelRun(runId: string): Promise<Record<string, unknown>> {
-    return this.request(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
-      method: "POST",
-      body: JSON.stringify({}),
-    });
-  }
-
-  async getDueReviews(): Promise<{ due_reviews: ReviewItem[] }> {
-    const raw = asRecord(await this.request<RawRecord>("/api/v1/reviews/due"));
+  async getEvidence(params: { projectId?: string; skillId?: string } = {}): Promise<EvidenceResponse> {
+    const qs = new URLSearchParams();
+    if (params.projectId) qs.set("project_id", params.projectId);
+    if (params.skillId) qs.set("skill_id", params.skillId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const raw = asRecord(await this.request<RawRecord>(`/api/v1/evidence${suffix}`));
     return {
-      due_reviews: asArray<ReviewItem>(raw.due_reviews ?? raw.due),
+      events: asArray(raw.events),
+      attempts: asArray(raw.attempts),
+      runs: asArray(raw.runs),
+      grades: asArray(raw.grades),
+      decisions: asArray(raw.decisions),
+      masteries: asArray(raw.masteries),
+      reviews: asArray(raw.reviews),
+      evaluation: raw.evaluation as EvidenceResponse["evaluation"],
     };
-  }
-
-  async getInterviewScenarios(): Promise<{ scenarios: InterviewScenario[] }> {
-    const raw = asRecord(await this.request<RawRecord>("/api/v1/interviews/scenarios"));
-    const scenarios = asArray<RawRecord>(raw.scenarios).map((s) => ({
-      scenario_id: String(s.scenario_id ?? ""),
-      category: String(s.category ?? s.kind ?? s.scenario_id ?? "interview"),
-      title: String(s.title ?? s.scenario_id ?? ""),
-      description: String(s.description ?? ""),
-      skill_id: typeof s.skill_id === "string" ? s.skill_id : undefined,
-      exercise_version_id: typeof s.exercise_version_id === "string" ? s.exercise_version_id : undefined,
-      default_minutes: typeof s.default_minutes === "number"
-        ? s.default_minutes
-        : typeof s.expected_minutes === "number"
-          ? s.expected_minutes
-          : undefined,
-    }));
-    return { scenarios };
-  }
-
-  startInterview(payload: {
-    scenario_id?: string;
-    project_id?: string;
-    duration_minutes: number;
-    timed: boolean;
-  }): Promise<InterviewStartResponse> {
-    return this.request<InterviewStartResponse>("/api/v1/interviews/start", {
-      method: "POST",
-      body: JSON.stringify({
-        project_id: payload.project_id || null,
-        minutes: payload.duration_minutes,
-        scenario_id: payload.scenario_id || null,
-      }),
-    });
-  }
-
-  getEvidence(): Promise<EvidenceResponse> {
-    return this.request<EvidenceResponse>("/api/v1/evidence");
   }
 
   exportEvidence(payload: {
@@ -597,10 +495,6 @@ export class ForgeApiClient {
       method: "POST",
       body: JSON.stringify(payload),
     });
-  }
-
-  runMlLab(): Promise<MLLabResult> {
-    return this.request<MLLabResult>("/api/v1/ml-lab/run");
   }
 
   createBackup(destPath: string): Promise<Record<string, unknown>> {
@@ -658,6 +552,7 @@ export class ForgeApiClient {
     );
     const cfg = asRecord(raw.config);
     const learnerCfg = asRecord(cfg.learner ?? raw);
+    const runnerCfg = asRecord(cfg.runner ?? raw.runner);
     return {
       timezone: String(learnerCfg.timezone ?? settings.timezone ?? "America/Chicago"),
       locale: String(learnerCfg.locale ?? settings.locale ?? "en"),
@@ -665,15 +560,12 @@ export class ForgeApiClient {
         settings.explanation_locale ??
         "en") as ForgeSettings["explanation_locale"],
       daily_minutes: Number(learnerCfg.daily_minutes ?? settings.daily_minutes ?? 60),
+      runner: {
+        mode: typeof runnerCfg.mode === "string" ? runnerCfg.mode : "isolated",
+        network: Boolean(runnerCfg.network),
+      },
     };
   }
 }
 
 export const forgeApi = new ForgeApiClient();
-
-export function createIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}

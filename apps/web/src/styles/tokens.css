@@ -1,0 +1,186 @@
+/* FORGE Quiet Ledger tokens — mapped onto Astryx in @layer astryx-theme */
+
+:root {
+  color-scheme: light;
+
+  /* Core palette (light) — verified by contrast.py (18/18 WCAG AA pairs) */
+  --body: oklch(98.5% 0.004 95);
+  --panel: oklch(96% 0.006 95);
+  --surface: oklch(99.5% 0.002 95);
+  --hover: oklch(93.5% 0.006 95);
+  --text: oklch(22% 0.01 260);
+  --muted: oklch(46% 0.012 260);
+  --line: oklch(89% 0.006 95);
+  --accent: oklch(50% 0.18 265);
+  --on-accent: oklch(99% 0 0);
+  --accent-soft: oklch(50% 0.18 265 / 0.12);
+  --due: oklch(47% 0.11 70);
+  --due-soft: oklch(47% 0.11 70 / 0.12);
+  --overdue: oklch(50% 0.17 30);
+  --overdue-soft: oklch(50% 0.17 30 / 0.11);
+  --mastery-ring: oklch(46% 0.1 175);
+  --verified: oklch(45% 0.11 160);
+  --verified-soft: oklch(45% 0.11 160 / 0.12);
+
+  /* Typography — fixed rem scale, ratio 1.2 */
+  --font-sans: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Monaco, Consolas, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.6875rem;
+
+  /* Spacing — 4px base */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-10: 40px;
+  --space-16: 64px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 140ms;
+  --dur-base: 180ms;
+
+  /* Layout */
+  --sidebar-width: 224px;
+  --content-max: 1040px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --body: oklch(17% 0.006 260);
+  --panel: oklch(20.5% 0.008 260);
+  --surface: oklch(22.5% 0.008 260);
+  --hover: oklch(25% 0.01 260);
+  --text: oklch(93% 0.005 260);
+  --muted: oklch(72% 0.01 260);
+  --line: oklch(30% 0.01 260);
+  --accent: oklch(74% 0.13 265);
+  --on-accent: oklch(17% 0.01 265);
+  --accent-soft: oklch(74% 0.13 265 / 0.16);
+  --due: oklch(80% 0.12 80);
+  --due-soft: oklch(80% 0.12 80 / 0.14);
+  --overdue: oklch(75% 0.14 30);
+  --overdue-soft: oklch(75% 0.14 30 / 0.14);
+  --mastery-ring: oklch(80% 0.1 175);
+  --verified: oklch(78% 0.12 160);
+  --verified-soft: oklch(78% 0.12 160 / 0.14);
+}
+
+/* Override Astryx neutral theme tokens so every Astryx component shares Quiet Ledger surfaces */
+@layer astryx-theme {
+  [data-astryx-theme="neutral"] {
+    --font-family-body: var(--font-sans);
+    --font-family-heading: var(--font-sans);
+    --font-family-code: var(--font-mono);
+
+    --color-background-body: var(--body);
+    --color-background-surface: var(--body);
+    --color-background-card: var(--surface);
+    --color-background-popover: var(--surface);
+    --color-background-muted: var(--panel);
+
+    --color-text-primary: var(--text);
+    --color-text-secondary: var(--muted);
+    --color-text-accent: var(--accent);
+    --color-text-success: var(--verified);
+    --color-text-warning: var(--due);
+    --color-text-error: var(--overdue);
+
+    --color-accent: var(--accent);
+    --color-on-accent: var(--on-accent);
+    --color-accent-muted: var(--accent-soft);
+
+    --color-success: var(--verified);
+    --color-warning: var(--due);
+    --color-error: var(--overdue);
+
+    --color-icon-primary: var(--text);
+    --color-icon-secondary: var(--muted);
+    --color-icon-accent: var(--accent);
+
+    --color-border: var(--line);
+    --color-border-emphasized: var(--line);
+    --color-border-control: var(--muted);
+
+    --color-overlay-hover: var(--hover);
+    --color-overlay-pressed: var(--accent-soft);
+    --color-syntax-background: var(--panel);
+  }
+}
+
+/* Browser surface theming */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--body);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: color-mix(in oklch, var(--accent) 22%, transparent);
+  color: var(--text);
+}
+
+input,
+textarea,
+select,
+[contenteditable] {
+  caret-color: var(--accent);
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.18em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

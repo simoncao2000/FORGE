@@ -31,6 +31,12 @@ class QuarantineReport(BaseModel):
     checks: list[str] = Field(default_factory=list)
 
 
+def _cleanup_workspace(ws: object) -> None:
+    cleanup = getattr(ws, "cleanup", None)
+    if callable(cleanup):
+        cleanup()
+
+
 def _resolve_pack_target(pack_dir: Path, rel_path: str, label: str) -> Path:
     try:
         posix = validate_relative_path(rel_path)
@@ -208,20 +214,24 @@ def validate_exercise_quarantine(
             details={"exercise_version_id": exercise.exercise_version_id},
         ) from exc
 
-    sol_run = controller.run(
-        ws_sol,
-        exercise,
-        attempt_id=f"quarantine-sol-{exercise.exercise_id}",
-        config=cfg,
-        pack_dir=pack_dir,
-    )
-    if sol_run.outcome != RunOutcome.PASSED:
-        raise QuarantineError(
-            f"Quarantine rejected '{exercise.exercise_version_id}': reference solution did not pass "
-            f"(outcome={sol_run.outcome.value}, reason={sol_run.exit_reason}).",
-            details={"exercise_version_id": exercise.exercise_version_id, "outcome": sol_run.outcome.value},
+    try:
+        sol_run = controller.run(
+            ws_sol,
+            exercise,
+            attempt_id=f"quarantine-sol-{exercise.exercise_id}",
+            config=cfg,
+            pack_dir=pack_dir,
         )
-    checks.append("reference_solution_passed")
+        if sol_run.outcome != RunOutcome.PASSED:
+            raise QuarantineError(
+                f"Quarantine rejected '{exercise.exercise_version_id}': reference solution did not pass "
+                f"(outcome={sol_run.outcome.value}, reason={sol_run.exit_reason}).",
+                details={"exercise_version_id": exercise.exercise_version_id, "outcome": sol_run.outcome.value},
+            )
+        checks.append("reference_solution_passed")
+        sol_entry = getattr(ws_sol, "entry_file", None)
+    finally:
+        _cleanup_workspace(ws_sol)
 
     # Negative cases: an explicit negative solution is an extra check, never a substitute for the starter check.
     negative_cases: list[tuple[str, dict[str, str]]] = []
@@ -257,13 +267,23 @@ def validate_exercise_quarantine(
                 details={"exercise_version_id": exercise.exercise_version_id},
             ) from exc
 
-        neg_run = controller.run(
-            ws_neg,
-            exercise,
-            attempt_id=f"quarantine-neg-{label}-{exercise.exercise_id}",
-            config=cfg,
-            pack_dir=pack_dir,
-        )
+        try:
+            neg_entry = getattr(ws_neg, "entry_file", None)
+            if sol_entry is not None and neg_entry is not None and neg_entry != sol_entry:
+                raise QuarantineError(
+                    f"Quarantine rejected '{exercise.exercise_version_id}': the {label} case runs entry file "
+                    f"{neg_entry!r} but the reference runs {sol_entry!r}.",
+                    details={"exercise_version_id": exercise.exercise_version_id},
+                )
+            neg_run = controller.run(
+                ws_neg,
+                exercise,
+                attempt_id=f"quarantine-neg-{label}-{exercise.exercise_id}",
+                config=cfg,
+                pack_dir=pack_dir,
+            )
+        finally:
+            _cleanup_workspace(ws_neg)
         neg_outcome = neg_run.outcome
         if neg_run.outcome not in (
             RunOutcome.FAILED_ASSERTIONS,

@@ -192,6 +192,8 @@ def test_downgraded_legacy_exercise_is_not_recommended(tmp_path: Path) -> None:
                VALUES ('old-exec@1', 'old-exec', 's.old', 1, 1, 'implementation', 2, 10, 'manual', 'rubric_only',
                        'P', '{}', '{}', 'f', 't', 'r', 'validated', 0, 0, 0, 'legacy_pack')"""
         )
+        conn.execute("DELETE FROM schema_migrations WHERE filename LIKE '008%'")
+    svc.db.migrate()  # migration 008 marks it downgraded_legacy
     session = svc.start_session(budget_minutes=60, agent_client="claude-code")
     assert all(t["exercise_version_id"] != "old-exec@1" for t in session["session"]["task_plan"])
     # Still resolvable so open attempts can finish.

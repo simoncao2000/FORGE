@@ -142,17 +142,13 @@ _SUBMITTED_STATES = (AttemptState.GRADED, AttemptState.EVALUATION_FAILED)
 M = TypeVar("M", bound=BaseModel)
 
 
+DOWNGRADED_LEGACY_STATUS = "downgraded_legacy"
 _EXECUTABLE_KINDS = frozenset({ExerciseKind.IMPLEMENTATION, ExerciseKind.DEBUGGING, ExerciseKind.CODE_COMPLETION})
 
 
 def _is_downgraded_legacy(exercise: models.ExerciseVersion) -> bool:
-    """Legacy executable exercises that migration 005 downgraded to manual (ADR 004): never recommended."""
-    return (
-        exercise.origin == ContentOrigin.LEGACY_PACK
-        and exercise.runner == "manual"
-        and not exercise.file_allowlist
-        and exercise.kind in _EXECUTABLE_KINDS
-    )
+    """Legacy executable exercises that migration 008 downgraded to manual (ADR 004): never recommended."""
+    return exercise.quarantine_status == DOWNGRADED_LEGACY_STATUS
 
 
 def _schedulable_exercises(exercises: Mapping[str, models.ExerciseVersion]) -> dict[str, models.ExerciseVersion]:
@@ -2438,6 +2434,10 @@ class ForgeService:
                     (task["exercise_version_id"], task["skill_id"]),
                 ).fetchone() is None:
                     raise NotFoundError(f"Planned exercise '{task['exercise_version_id']}' no longer exists.")
+            if topic is not None and conn.execute(
+                "SELECT 1 FROM skills WHERE skill_id = ?", (topic,)
+            ).fetchone() is None:
+                raise NotFoundError(f"Unknown skill topic '{topic}'.")
             if project_id is not None and conn.execute(
                 "SELECT 1 FROM projects WHERE project_id = ?", (project_id,)
             ).fetchone() is None:
@@ -3512,7 +3512,9 @@ class ForgeService:
 
     def list_interview_scenarios(self) -> list[dict[str, Any]]:
         curriculum = self.curriculum
-        all_exercises = sorted(curriculum.exercises.values(), key=lambda ex: ex.exercise_version_id)
+        all_exercises = sorted(
+            _schedulable_exercises(curriculum.exercises).values(), key=lambda ex: ex.exercise_version_id
+        )
         if not all_exercises:
             return []
         definitions: list[tuple[str, str, tuple[ExerciseKind, ...]]] = [
@@ -3579,11 +3581,12 @@ class ForgeService:
                 raise NotFoundError(f"Unknown interview scenario '{scenario_id}'.")
 
         curriculum = self.curriculum
+        schedulable = _schedulable_exercises(curriculum.exercises)
         exercise_version_id: str | None = None
         if topic is not None:
             if topic not in curriculum.skills:
                 raise NotFoundError(f"Unknown skill topic '{topic}'.")
-            matching = [ex for ex in curriculum.exercises.values() if ex.skill_id == topic]
+            matching = [ex for ex in schedulable.values() if ex.skill_id == topic]
             if matching:
                 exercise_version_id = matching[0].exercise_version_id
         elif project_id is not None and scenario_id is None:
@@ -3595,7 +3598,7 @@ class ForgeService:
                     if ps.snapshot_id == proj.latest_snapshot_id and ps.approval_status != "rejected"
                 ]
                 for sid in ps_skills:
-                    matching = [ex for ex in curriculum.exercises.values() if ex.skill_id == sid]
+                    matching = [ex for ex in schedulable.values() if ex.skill_id == sid]
                     if matching:
                         exercise_version_id = matching[0].exercise_version_id
                         break

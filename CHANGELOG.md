@@ -16,6 +16,9 @@ All notable changes to FORGE are documented in this file.
 - Dashboard exercise workspace, interview arena, ML lab view (synthetic data), project mutation UI, i18n table, and their client methods. Solving and grading happen in the agent.
 
 ### Fixed
+- **Quarantine entry-file bypass:** executable workspaces must include `file_allowlist[0]` (reference, starter, and submissions), quarantine asserts both runs use the same entry file, and quarantine workspaces are always cleaned up.
+- **Legacy downgrade marker:** migration `008_downgraded_legacy_marker.sql` sets `quarantine_status='downgraded_legacy'` (also covers legacy transfer and test-less executable exercises); interview scenario and topic selection now skip them.
+- **`start_session(topic=...)`** re-verifies the topic inside the write transaction even when the plan is empty.
 
 - Quarantine always runs the starter as a required failing case for agent exercises; `negative_solution` no longer bypasses it.
 - `submit_attempt` validates the file allowlist before locking, keeps every file for retries, marks attempts `evaluation_failed` on any runner error, and compares to starter after the state check ignoring whitespace. Migrations 006/007 repair stuck attempts, protect pre-004 transfer exercises from purge, and store multi-file submissions.

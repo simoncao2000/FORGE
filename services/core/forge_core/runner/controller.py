@@ -701,7 +701,16 @@ class TrustedTestController:
             shutil.rmtree(workspace_dir, ignore_errors=True)
             raise
 
-        entry_file = validated_allowlist[0] if validated_allowlist[0] in normalized_files else sorted(normalized_files)[0]
+        if validated_allowlist[0] in normalized_files:
+            entry_file = validated_allowlist[0]
+        elif template != "manual" and exercise.file_allowlist:
+            # Executable runs always start at allowlist[0]; a workspace without it could run a different file.
+            shutil.rmtree(workspace_dir, ignore_errors=True)
+            raise ValidationError(
+                f"Submission must include the entry file '{validated_allowlist[0]}' (first file_allowlist entry)."
+            )
+        else:
+            entry_file = sorted(normalized_files)[0]
         digest_payload = json.dumps(sorted(normalized_files.items()), separators=(",", ":"), ensure_ascii=False)
         submission_hash = hashlib.sha256(digest_payload.encode("utf-8")).hexdigest()
 

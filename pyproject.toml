@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=75.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "forge-mentor"
+version = "1.0.0"
+description = "FORGE — Adaptive Engineering Mentor (v1)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pyyaml>=6.0.2",
+    "httpx>=0.27.0",
+    "numpy>=2.1.0",
+    "scikit-learn>=1.5.0",
+    "pypdfium2>=4.30.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "hypothesis>=6.115.0",
+]
+
+[project.scripts]
+forge = "forge_core.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["services/core"]
+include = ["forge_core*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["services/core"]
+addopts = "-ra"
+markers = [
+    "docker: requires local Docker daemon and pinned runner images",
+    "live_provider: requires explicit remote provider API credentials and consent",
+    "postgres: requires Docker postgres:16 runner",
+]

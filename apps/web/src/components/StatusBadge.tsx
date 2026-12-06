@@ -65,6 +65,10 @@ export function verificationDisplay(
       return { symbol: "▤", text: "Rubric Only", tone: "info" };
     case "manual_unverified":
       return { symbol: "⊘", text: "Manual Unverified", tone: "neutral" };
+    case "model_judgment":
+      return { symbol: "◇", text: "Model Judgment", tone: "info" };
+    case "learner_self_attestation":
+      return { symbol: "✎", text: "Self-Attestation", tone: "neutral" };
     default:
       return { symbol: "⊘", text: String(kind || "Unverified"), tone: "neutral" };
   }

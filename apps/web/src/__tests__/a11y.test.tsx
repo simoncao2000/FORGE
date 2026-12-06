@@ -776,8 +776,8 @@ describe("FORGE UI Accessibility & Workflow Conformance (A32)", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    // Offline banner & isolation status present with non-color-only symbols + text
-    expect(await screen.findByText("Offline — Local Mode")).toBeInTheDocument();
+    // Companion dashboard banner & isolation status present with non-color-only symbols + text
+    expect(await screen.findByText("Companion Dashboard")).toBeInTheDocument();
     expect(screen.getByText("Isolation Ready (--network=none)")).toBeInTheDocument();
 
     // Separate Project Completion vs Learning Mastery progressbars
@@ -896,10 +896,9 @@ describe("FORGE UI Accessibility & Workflow Conformance (A32)", () => {
     expect(within(feedbackRegion).getByText(/2\/2 simulator assertions passed in 42ms/i)).toBeInTheDocument();
     expect(within(feedbackRegion).getByText(/Consider adding cache eviction cap/i)).toBeInTheDocument();
 
-    // Ask tutor in offline mode gracefully
-    await user.type(screen.getByLabelText(/Ask tutor a question/i), "Why close bitmap first?");
-    await user.click(screen.getByRole("button", { name: "Ask Tutor" }));
-    expect(await screen.findByText(/Offline local mode: consult cached PDFium handle lifecycle doc\./i)).toBeInTheDocument();
+    // Without a provider the in-app tutor is optional: point to the connected agent instead
+    expect(screen.queryByRole("button", { name: "Ask Tutor" })).not.toBeInTheDocument();
+    expect(screen.getByText(/in-app tutor is optional and not configured/i)).toBeInTheDocument();
 
     // Switch to Evidence Journal -> ML Lab -> Portfolio Export
     await user.click(screen.getByRole("button", { name: "Evidence Journal" }));

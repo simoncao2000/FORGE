@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import platform
+import re
 import shutil
 import sqlite3
 import threading
@@ -30,6 +31,7 @@ from forge_core.config import (
 from forge_core.domain import models
 from forge_core.domain.events import DomainEvent, EventType
 from forge_core.domain.models import (
+    AGENT_EVIDENCE_SOURCES,
     AssistanceMode,
     AttemptState,
     ExerciseKind,
@@ -40,6 +42,7 @@ from forge_core.domain.models import (
     SelfAttestation,
     SessionStage,
     SessionState,
+    VerificationKind,
 )
 from forge_core.domain.state_machines import (
     ensure_attempt_editable,
@@ -86,8 +89,41 @@ CALIBRATION_DISCLAIMER = (
 )
 
 
+AGENT_CLIENT_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,39}$")
+MAX_CONTEXT_SUMMARY_CHARS = 4000
+MAX_PROPOSAL_TEXT_CHARS = 8000
+MAX_PROPOSAL_CRITERIA = 50
+MAX_EXERCISE_PROMPT_CHARS = 8000
+
+_SUBMITTED_STATES = (AttemptState.GRADED, AttemptState.EVALUATION_FAILED)
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def validate_agent_client(agent_client: str | None) -> str | None:
+    """Parse the external agent's self-reported client slug (e.g. 'claude-code')."""
+    if agent_client is None:
+        return None
+    if not isinstance(agent_client, str) or not AGENT_CLIENT_PATTERN.fullmatch(agent_client):
+        raise ValidationError(
+            "agent_client must be a short lowercase slug (letters, digits, '.', '_', '-'; max 40)."
+        )
+    return agent_client
+
+
+def _agent_tag(agent_client: str | None) -> dict[str, str]:
+    return {"agent_client": agent_client} if agent_client else {}
+
+
+def _bounded_text(value: str, *, field: str, limit: int, required: bool = False) -> str:
+    text = value.strip()
+    if required and not text:
+        raise ValidationError(f"{field} is required.")
+    if len(text) > limit:
+        raise ValidationError(f"{field} exceeds {limit} characters.")
+    return text
 
 
 def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
@@ -928,6 +964,7 @@ class ForgeService:
         *,
         learner: models.Learner,
         ticket_text: str | None = None,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
         query = (
             ticket_text.strip()
@@ -973,6 +1010,7 @@ class ForgeService:
                     "dirty_hash": bundle.snapshot.dirty_hash,
                     "file_count": bundle.snapshot.file_count,
                     "excluded_count": bundle.snapshot.excluded_count,
+                    **_agent_tag(agent_client),
                 },
                 occurred_at=_now_iso(),
                 idempotency_key=f"snapshot:{bundle.snapshot.snapshot_id}:{uuid.uuid4().hex[:8]}",
@@ -1005,12 +1043,19 @@ class ForgeService:
         path: Path | str,
         alias: str | None = None,
         ticket_text: str | None = None,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
+        agent_client = validate_agent_client(agent_client)
         learner = self.ensure_learner()
         bundle = import_project_snapshot(Path(path), root_alias=alias, config=self.config)
-        return self._persist_snapshot_bundle(bundle, learner=learner, ticket_text=ticket_text)
+        return self._persist_snapshot_bundle(
+            bundle, learner=learner, ticket_text=ticket_text, agent_client=agent_client
+        )
 
-    def refresh_project(self, project_id: str, ticket_text: str | None = None) -> dict[str, Any]:
+    def refresh_project(
+        self, project_id: str, ticket_text: str | None = None, agent_client: str | None = None
+    ) -> dict[str, Any]:
+        agent_client = validate_agent_client(agent_client)
         learner = self.ensure_learner()
         project = self.repo.get(models.Project, project_id)
         if project is None:
@@ -1021,7 +1066,9 @@ class ForgeService:
             root_alias=project.root_alias,
             config=self.config,
         )
-        return self._persist_snapshot_bundle(bundle, learner=learner, ticket_text=ticket_text)
+        return self._persist_snapshot_bundle(
+            bundle, learner=learner, ticket_text=ticket_text, agent_client=agent_client
+        )
 
     def get_project(self, project_id: str) -> dict[str, Any]:
         project = self.repo.get(models.Project, project_id)
@@ -1072,7 +1119,9 @@ class ForgeService:
         project_id: str,
         project_skill_id: str,
         approved: bool,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
+        validate_agent_client(agent_client)
         project = self.repo.get(models.Project, project_id)
         if project is None:
             raise NotFoundError(f"Unknown project '{project_id}'.")
@@ -1095,7 +1144,9 @@ class ForgeService:
         alternatives: list[str] | None = None,
         ticket_id: str | None = None,
         verification_links: list[str] | None = None,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
+        agent_client = validate_agent_client(agent_client)
         learner = self.ensure_learner()
         project = self.repo.get(models.Project, project_id)
         if project is None:
@@ -1127,6 +1178,7 @@ class ForgeService:
                     "decision_id": decision.decision_id,
                     "project_id": project_id,
                     "snapshot_id": project.latest_snapshot_id,
+                    **_agent_tag(agent_client),
                 },
                 occurred_at=decision.created_at,
                 idempotency_key=f"decision:{decision.decision_id}",
@@ -1180,7 +1232,9 @@ class ForgeService:
         project_id: str,
         commit_ref: str,
         reported_test_output: str | None = None,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
+        validate_agent_client(agent_client)
         project = self.repo.get(models.Project, project_id)
         if project is None:
             raise NotFoundError(f"Unknown project '{project_id}'.")
@@ -1224,7 +1278,9 @@ class ForgeService:
         project_id: str | None = None,
         topic: str | None = None,
         override_blocked: bool = False,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
+        agent_client = validate_agent_client(agent_client)
         learner = self.ensure_learner()
         if budget_minutes < 1:
             raise ValidationError("Session budget_minutes must be positive.")
@@ -1301,6 +1357,7 @@ class ForgeService:
             task_plan=task_dicts,
             started_at=now_iso,
             updated_at=now_iso,
+            agent_client=agent_client,
         )
         self.repo.upsert(session)
         return {
@@ -1311,14 +1368,67 @@ class ForgeService:
             ],
         }
 
-    def get_session(self, session_id: str) -> dict[str, Any]:
+    def _require_session(self, session_id: str) -> models.Session:
         session = self.repo.get(models.Session, session_id)
         if session is None:
             raise NotFoundError(f"Unknown session '{session_id}'.")
-        attempts = [a.model_dump(mode="json") for a in self.repo.list(models.Attempt) if a.session_id == session_id]
+        return session
+
+    def _require_open_session(self, session_id: str) -> models.Session:
+        session = self._require_session(session_id)
+        if session.state != SessionState.ACTIVE:
+            raise StateTransitionError(
+                f"Session '{session_id}' is {session.state.value} and closed to changes."
+            )
+        return session
+
+    def _touch_session(self, session_id: str | None, agent_client: str | None) -> None:
+        """Remember which external agent last acted on an open session."""
+        if session_id is None or agent_client is None:
+            return
+        session = self.repo.get(models.Session, session_id)
+        if session is None or session.state != SessionState.ACTIVE:
+            return
+        self.repo.upsert(session.model_copy(update={"agent_client": agent_client, "updated_at": _now_iso()}))
+
+    def get_session(self, session_id: str) -> dict[str, Any]:
+        """Return everything a different agent needs to resume without shared chat history."""
+        session = self._require_session(session_id)
+        attempts = [a for a in self.repo.list(models.Attempt) if a.session_id == session_id]
+        attempt_ids = {a.attempt_id for a in attempts}
+        grades = sorted(
+            (g for g in self.repo.list(models.Grade) if g.attempt_id in attempt_ids),
+            key=lambda g: (g.created_at, g.grade_id),
+        )
         return {
             "session": session.model_dump(mode="json"),
-            "attempts": attempts,
+            "objectives": session.task_plan,
+            "attempts": [a.model_dump(mode="json") for a in attempts],
+            "completed_activities": [
+                {
+                    "attempt_id": a.attempt_id,
+                    "exercise_version_id": a.exercise_version_id,
+                    "skill_id": a.skill_id,
+                    "mode": a.mode.value,
+                    "state": a.state.value,
+                }
+                for a in attempts
+                if a.state in _SUBMITTED_STATES
+            ],
+            "assistance_history": [
+                {
+                    "attempt_id": a.attempt_id,
+                    "mode": a.mode.value,
+                    "is_assisted": a.is_assisted,
+                    "highest_hint_level": a.highest_hint_level.value,
+                    "solution_revealed": a.solution_revealed,
+                    "hints": a.hint_history,
+                }
+                for a in attempts
+            ],
+            "assessments": [g.model_dump(mode="json") for g in grades],
+            "agent_client": session.agent_client,
+            "context_summary": session.context_summary,
         }
 
     def advance_session_stage(
@@ -1327,22 +1437,38 @@ class ForgeService:
         target_stage: str | SessionStage,
         allow_skip: bool = False,
         complete: bool = False,
+        agent_client: str | None = None,
+        context_summary: str | None = None,
     ) -> dict[str, Any]:
-        session = self.repo.get(models.Session, session_id)
-        if session is None:
-            raise NotFoundError(f"Unknown session '{session_id}'.")
+        agent_client = validate_agent_client(agent_client)
+        session = self._require_open_session(session_id)
         stage_enum = target_stage if isinstance(target_stage, SessionStage) else SessionStage(target_stage)
         next_stage = transition_session_stage(session.stage, stage_enum, allow_skip=allow_skip)
         now_iso = _now_iso()
-        new_state = SessionState.COMPLETED if complete else session.state
-        completed_at = now_iso if complete else session.completed_at
+        update: dict[str, Any] = {
+            "stage": next_stage,
+            "state": SessionState.COMPLETED if complete else session.state,
+            "updated_at": now_iso,
+            "completed_at": now_iso if complete else session.completed_at,
+            "agent_client": agent_client or session.agent_client,
+        }
+        if context_summary is not None:
+            update["context_summary"] = _bounded_text(
+                context_summary, field="context_summary", limit=MAX_CONTEXT_SUMMARY_CHARS
+            )
+        updated = session.model_copy(update=update)
+        self.repo.upsert(updated)
+        return updated.model_dump(mode="json")
+
+    def record_session_context(self, session_id: str, agent_client: str, context_summary: str) -> dict[str, Any]:
+        """Store the acting agent's handoff note (untrusted data) so another agent can resume."""
+        agent_client = validate_agent_client(agent_client)
+        if agent_client is None:
+            raise ValidationError("agent_client is required.")
+        summary = _bounded_text(context_summary, field="context_summary", limit=MAX_CONTEXT_SUMMARY_CHARS)
+        session = self._require_open_session(session_id)
         updated = session.model_copy(
-            update={
-                "stage": next_stage,
-                "state": new_state,
-                "updated_at": now_iso,
-                "completed_at": completed_at,
-            }
+            update={"agent_client": agent_client, "context_summary": summary, "updated_at": _now_iso()}
         )
         self.repo.upsert(updated)
         return updated.model_dump(mode="json")
@@ -1355,7 +1481,9 @@ class ForgeService:
         self_attestation: str | SelfAttestation = SelfAttestation.UNKNOWN,
         docs_policy: str = "none",
         assessment_kind: str = "practice",
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
+        agent_client = validate_agent_client(agent_client)
         learner = self.ensure_learner()
         exercise = self._resolve_exercise(exercise_version_id)
         mode_enum = mode if isinstance(mode, AssistanceMode) else AssistanceMode(mode)
@@ -1367,9 +1495,7 @@ class ForgeService:
 
         project_id: str | None = None
         if session_id is not None:
-            session = self.repo.get(models.Session, session_id)
-            if session is None:
-                raise NotFoundError(f"Unknown session '{session_id}'.")
+            session = self._require_open_session(session_id)
             if session.learner_id != learner.learner_id:
                 raise ValidationError("Session belongs to another learner.")
             project_id = session.project_id
@@ -1416,11 +1542,13 @@ class ForgeService:
                     "self_attestation": attestation_enum.value,
                     "docs_policy": docs_policy,
                     "assessment_kind": assessment_kind,
+                    **_agent_tag(agent_client),
                 },
                 occurred_at=now_iso,
                 idempotency_key=f"attempt-started:{attempt.attempt_id}",
             )
         )
+        self._touch_session(session_id, agent_client)
         return {
             "attempt": attempt.model_dump(mode="json"),
             "exercise": _public_exercise_dict(exercise),
@@ -1443,24 +1571,30 @@ class ForgeService:
             "running": is_running,
         }
 
-    def save_draft(self, attempt_id: str, draft_content: str) -> dict[str, Any]:
-        attempt = self.repo.get(models.Attempt, attempt_id)
-        if attempt is None:
-            raise NotFoundError(f"Unknown attempt '{attempt_id}'.")
+    def save_draft(self, attempt_id: str, draft_content: str, agent_client: str | None = None) -> dict[str, Any]:
+        agent_client = validate_agent_client(agent_client)
+        attempt = self._require_attempt(attempt_id)
         ensure_attempt_editable(attempt)
         updated = attempt.model_copy(update={"draft_content": draft_content, "updated_at": _now_iso()})
         self.repo.upsert(updated)
+        self._touch_session(attempt.session_id, agent_client)
         return updated.model_dump(mode="json")
+
+    def _require_attempt(self, attempt_id: str) -> models.Attempt:
+        attempt = self.repo.get(models.Attempt, attempt_id)
+        if attempt is None:
+            raise NotFoundError(f"Unknown attempt '{attempt_id}'.")
+        return attempt
 
     def request_attempt_hint(
         self,
         attempt_id: str,
         level: str | HintLevel,
         convert_to_assisted: bool = False,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
-        attempt = self.repo.get(models.Attempt, attempt_id)
-        if attempt is None:
-            raise NotFoundError(f"Unknown attempt '{attempt_id}'.")
+        agent_client = validate_agent_client(agent_client)
+        attempt = self._require_attempt(attempt_id)
         hint_level = level if isinstance(level, HintLevel) else HintLevel(level)
         now_iso = _now_iso()
         updated, info = apply_hint_request(
@@ -1481,6 +1615,7 @@ class ForgeService:
                         "skill_id": attempt.skill_id,
                         "exercise_version_id": attempt.exercise_version_id,
                         "reason": "learner_requested_hint",
+                        **_agent_tag(agent_client),
                     },
                     occurred_at=now_iso,
                     idempotency_key=f"attempt-assisted:{attempt_id}",
@@ -1497,6 +1632,7 @@ class ForgeService:
                     "exercise_version_id": attempt.exercise_version_id,
                     "level": hint_level.value,
                     "converted_to_assisted": info["converted_to_assisted"],
+                    **_agent_tag(agent_client),
                 },
                 occurred_at=now_iso,
                 idempotency_key=f"hint:{attempt_id}:{len(updated.hint_history)}:{hint_level.value}",
@@ -1517,6 +1653,7 @@ class ForgeService:
                 )
             )
 
+        self._touch_session(attempt.session_id, agent_client)
         exercise = self._resolve_exercise(attempt.exercise_version_id)
         hint_text = exercise.hints.get(hint_level.value, "")
         if hint_level == HintLevel.H4:
@@ -1568,6 +1705,7 @@ class ForgeService:
                     observed_facts=observed_facts,
                     supersedes_grade_id=supersedes_grade_id,
                     created_at=now_iso,
+                    evidence_source=run_result.verification_kind,
                 )
 
             if self.gateway.has_active_provider():
@@ -1582,7 +1720,12 @@ class ForgeService:
                         submission_text,
                         solution_text=self._read_solution_text(exercise),
                     )
-                    return graded.model_copy(update={"supersedes_grade_id": supersedes_grade_id})
+                    return graded.model_copy(
+                        update={
+                            "supersedes_grade_id": supersedes_grade_id,
+                            "evidence_source": run_result.verification_kind,
+                        }
+                    )
                 except ProviderError as exc:
                     observed_facts.append(f"assessor_provider_fallback={exc.code}")
 
@@ -1618,9 +1761,27 @@ class ForgeService:
                 observed_facts=observed_facts,
                 supersedes_grade_id=supersedes_grade_id,
                 created_at=now_iso,
+                evidence_source=run_result.verification_kind,
             )
 
-        # Qualitative / manual exercise
+        # Qualitative exercise: judged by a model. FORGE never requires its own provider here;
+        # without one, the grade waits for an external agent's provisional proposal.
+        if not self.gateway.has_active_provider():
+            return models.Grade(
+                grade_id=grade_id,
+                attempt_id=attempt.attempt_id,
+                rubric_version=rubric_version,
+                result="pending",
+                uncertainty="high",
+                provisional=True,
+                feedback=(
+                    "Awaiting qualitative assessment. An agent may propose a provisional judgment; "
+                    "it never awards mastery on its own."
+                ),
+                observed_facts=[*observed_facts, "assessor=none"],
+                supersedes_grade_id=supersedes_grade_id,
+                created_at=now_iso,
+            )
         chunks = self.source_index.search(exercise.skill_id, limit=4)
         try:
             graded = self.assessor.grade(
@@ -1660,10 +1821,10 @@ class ForgeService:
         docs_policy: str | None = None,
         idempotency_key: str | None = None,
         allow_manual_fallback: bool = False,
+        agent_client: str | None = None,
     ) -> dict[str, Any]:
-        attempt = self.repo.get(models.Attempt, attempt_id)
-        if attempt is None:
-            raise NotFoundError(f"Unknown attempt '{attempt_id}'.")
+        agent_client = validate_agent_client(agent_client)
+        attempt = self._require_attempt(attempt_id)
         exercise = self._resolve_exercise(attempt.exercise_version_id)
 
         if idempotency_key:
@@ -1738,6 +1899,7 @@ class ForgeService:
                         "docs_policy": docs_val,
                         "assessment_kind": attempt.assessment_kind,
                         "is_assisted": attempt.is_assisted,
+                        **_agent_tag(agent_client),
                     },
                     occurred_at=now_iso,
                     idempotency_key=full_key,
@@ -1845,6 +2007,7 @@ class ForgeService:
 
         self._emit_review_event_if_needed(attempt, grade)
         self._replay_learner(attempt.learner_id)
+        self._touch_session(attempt.session_id, agent_client)
 
         learner_views = [
             m.model_dump(mode="json")
@@ -1938,6 +2101,13 @@ class ForgeService:
                     )
                 )
 
+    def _latest_grade(self, attempt_id: str) -> models.Grade | None:
+        grades = sorted(
+            (g for g in self.repo.list(models.Grade) if g.attempt_id == attempt_id),
+            key=lambda g: (g.created_at, g.grade_id),
+        )
+        return grades[-1] if grades else None
+
     def regrade_attempt(
         self,
         attempt_id: str,
@@ -1946,29 +2116,16 @@ class ForgeService:
         feedback: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        attempt = self.repo.get(models.Attempt, attempt_id)
-        if attempt is None:
-            raise NotFoundError(f"Unknown attempt '{attempt_id}'.")
+        attempt = self._require_attempt(attempt_id)
         exercise = self._resolve_exercise(attempt.exercise_version_id)
         eval_state = transition_attempt_state(attempt.state, AttemptState.EVALUATING, regrade=True)
         attempt = attempt.model_copy(update={"state": eval_state, "updated_at": _now_iso()})
         self.repo.upsert(attempt)
 
-        existing_grades = sorted(
-            [g for g in self.repo.list(models.Grade) if g.attempt_id == attempt_id],
-            key=lambda g: (g.created_at, g.grade_id),
-        )
-        prior_grade = existing_grades[-1] if existing_grades else None
-        runs = sorted(
-            [r for r in self.repo.list(models.Run) if r.attempt_id == attempt_id],
-            key=lambda r: (r.created_at, r.run_id),
-        )
-        latest_run = runs[-1] if runs else None
-
+        prior_grade = self._latest_grade(attempt_id)
         if result is not None:
             if result not in ("pass", "fail", "provisional"):
                 raise ValidationError(f"Unsupported regrade result '{result}'.")
-            now_iso = _now_iso()
             new_grade = models.Grade(
                 grade_id=f"grade-{uuid.uuid4().hex[:12]}",
                 attempt_id=attempt_id,
@@ -1977,7 +2134,6 @@ class ForgeService:
                 result=result,
                 correct=True if result == "pass" else (False if result == "fail" else None),
                 uncertainty="low" if result in ("pass", "fail") else "high",
-                disagreement_flag=False,
                 provisional=(result == "provisional"),
                 feedback=feedback or f"Regraded as {result}.",
                 observed_facts=[
@@ -1985,29 +2141,40 @@ class ForgeService:
                     f"regrade_reason={reason or 'manual_regrade'}",
                 ],
                 supersedes_grade_id=prior_grade.grade_id if prior_grade else None,
-                created_at=now_iso,
+                created_at=_now_iso(),
+                evidence_source=VerificationKind.LEARNER_SELF_ATTESTATION,
             )
         else:
+            runs = sorted(
+                (r for r in self.repo.list(models.Run) if r.attempt_id == attempt_id),
+                key=lambda r: (r.created_at, r.run_id),
+            )
             new_grade = self._grade_submission(
                 attempt=attempt,
                 exercise=exercise,
-                run_result=latest_run,
+                run_result=runs[-1] if runs else None,
                 submission_text=attempt.submission_content or "",
                 supersedes_grade_id=prior_grade.grade_id if prior_grade else None,
             )
+        return self._record_regrade(attempt, new_grade, prior_grade, reason=reason or "regrade")
 
+    def _record_regrade(
+        self,
+        attempt: models.Attempt,
+        new_grade: models.Grade,
+        prior_grade: models.Grade | None,
+        *,
+        reason: str,
+        agent_client: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist a grade that supersedes the prior one, append its events, and replay mastery."""
         self.repo.upsert(new_grade)
-        final_state = (
-            AttemptState.EVALUATION_FAILED if new_grade.result == "infra_error" else AttemptState.GRADED
-        )
+        final_state = AttemptState.EVALUATION_FAILED if new_grade.result == "infra_error" else AttemptState.GRADED
         attempt = attempt.model_copy(
-            update={
-                "state": transition_attempt_state(attempt.state, final_state),
-                "updated_at": _now_iso(),
-            }
+            update={"state": transition_attempt_state(attempt.state, final_state), "updated_at": _now_iso()}
         )
         self.repo.upsert(attempt)
-
+        tag = _agent_tag(agent_client)
         if prior_grade is not None:
             self.store.append(
                 DomainEvent(
@@ -2016,34 +2183,174 @@ class ForgeService:
                     payload={
                         "grade_id": prior_grade.grade_id,
                         "superseded_by_grade_id": new_grade.grade_id,
-                        "attempt_id": attempt_id,
+                        "attempt_id": attempt.attempt_id,
                         "skill_id": attempt.skill_id,
-                        "reason": reason or "regrade",
+                        "reason": reason,
+                        **tag,
                     },
                     occurred_at=new_grade.created_at,
                     idempotency_key=f"grade-superseded:{prior_grade.grade_id}:{new_grade.grade_id}",
                 )
             )
-
         self.store.append(
             DomainEvent(
                 event_type=EventType.GRADE_ACCEPTED,
                 learner_id=attempt.learner_id,
                 payload={
-                    "attempt_id": attempt_id,
+                    "attempt_id": attempt.attempt_id,
                     "skill_id": attempt.skill_id,
                     "grade": new_grade.model_dump(mode="json"),
+                    **tag,
                 },
                 occurred_at=new_grade.created_at,
                 idempotency_key=f"grade-accepted:{new_grade.grade_id}",
             )
         )
         self._replay_learner(attempt.learner_id)
+        self._touch_session(attempt.session_id, agent_client)
         return {
             "attempt": attempt.model_dump(mode="json"),
             "grade": new_grade.model_dump(mode="json"),
             "superseded_grade_id": prior_grade.grade_id if prior_grade else None,
         }
+
+    def _require_proposable_attempt(self, attempt_id: str) -> tuple[models.Attempt, models.Grade]:
+        attempt = self._require_attempt(attempt_id)
+        if attempt.state == AttemptState.ABANDONED:
+            raise StateTransitionError(f"Attempt '{attempt_id}' is abandoned and closed.")
+        if attempt.state != AttemptState.GRADED:
+            raise StateTransitionError(
+                f"Attempt '{attempt_id}' is '{attempt.state.value}'; submit it through FORGE before proposing."
+            )
+        if attempt.session_id is not None:
+            self._require_open_session(attempt.session_id)
+        prior = self._latest_grade(attempt_id)
+        if prior is None or not prior.provisional:
+            raise StateTransitionError(
+                f"Attempt '{attempt_id}' already has a decided grade; proposals only fill pending or "
+                "provisional qualitative assessments."
+            )
+        return attempt, prior
+
+    def propose_assessment(
+        self,
+        attempt_id: str,
+        *,
+        agent_client: str,
+        result: str,
+        feedback: str,
+        evidence_source: str = VerificationKind.MODEL_JUDGMENT.value,
+        criteria: list[Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Store an agent's qualitative judgment as provisional evidence that never moves mastery."""
+        agent_client = validate_agent_client(agent_client)
+        if agent_client is None:
+            raise ValidationError("agent_client is required.")
+        try:
+            source = VerificationKind(evidence_source)
+        except ValueError as exc:
+            raise ValidationError(f"Unknown evidence_source '{evidence_source}'.") from exc
+        if source not in AGENT_EVIDENCE_SOURCES:
+            raise ValidationError(
+                f"Agents cannot claim '{source.value}'; only FORGE's runner records verified execution. "
+                f"Use one of: {', '.join(sorted(k.value for k in AGENT_EVIDENCE_SOURCES))}."
+            )
+        if result not in ("pass", "fail"):
+            raise ValidationError("result must be 'pass' or 'fail'.")
+        text = _bounded_text(feedback, field="feedback", limit=MAX_PROPOSAL_TEXT_CHARS, required=True)
+        items = self._parse_proposal_criteria(criteria or [])
+        attempt, prior = self._require_proposable_attempt(attempt_id)
+
+        exercise = self._resolve_exercise(attempt.exercise_version_id)
+        grade = models.Grade(
+            grade_id=f"grade-{uuid.uuid4().hex[:12]}",
+            attempt_id=attempt.attempt_id,
+            rubric_version=str(exercise.rubric.get("version", exercise.rubric_hash)),
+            evidence=items,
+            result="provisional",
+            correct=result == "pass",
+            uncertainty="high",
+            provisional=True,
+            feedback=text,
+            model_opinion=f"{agent_client} proposed '{result}'",
+            observed_facts=[f"proposed_by={agent_client}", f"proposed_result={result}"],
+            supersedes_grade_id=prior.grade_id,
+            created_at=_now_iso(),
+            evidence_source=source,
+        )
+        attempt = attempt.model_copy(
+            update={"state": transition_attempt_state(attempt.state, AttemptState.EVALUATING, regrade=True)}
+        )
+        return self._record_regrade(attempt, grade, prior, reason="agent_proposal", agent_client=agent_client)
+
+    @staticmethod
+    def _parse_proposal_criteria(criteria: list[Mapping[str, Any]]) -> list[models.RubricItemResult]:
+        if len(criteria) > MAX_PROPOSAL_CRITERIA:
+            raise ValidationError(f"At most {MAX_PROPOSAL_CRITERIA} criteria are accepted.")
+        items: list[models.RubricItemResult] = []
+        for raw in criteria:
+            if not isinstance(raw, Mapping) or not isinstance(raw.get("criterion_id"), str):
+                raise ValidationError("Each criterion needs a string 'criterion_id' and boolean 'passed'.")
+            if not isinstance(raw.get("passed"), bool):
+                raise ValidationError("Each criterion needs a string 'criterion_id' and boolean 'passed'.")
+            items.append(
+                models.RubricItemResult(
+                    criterion_id=_bounded_text(raw["criterion_id"], field="criterion_id", limit=120, required=True),
+                    passed=raw["passed"],
+                    mandatory=bool(raw.get("mandatory", True)),
+                    rationale=_bounded_text(
+                        str(raw.get("rationale", "")), field="rationale", limit=MAX_PROPOSAL_TEXT_CHARS
+                    ),
+                )
+            )
+        return items
+
+    def propose_transfer_exercise(
+        self,
+        skill_id: str,
+        *,
+        agent_client: str,
+        prompt: str,
+        rubric_criteria: list[str] | None = None,
+        expected_minutes: int = 15,
+        difficulty: int = 3,
+    ) -> dict[str, Any]:
+        """Store an agent-written transfer exercise as unverified: it can never yield executable mastery."""
+        agent_client = validate_agent_client(agent_client)
+        if agent_client is None:
+            raise ValidationError("agent_client is required.")
+        skill = self.curriculum.skills.get(skill_id)
+        if skill is None:
+            raise NotFoundError(f"Unknown skill '{skill_id}'.")
+        text = _bounded_text(prompt, field="prompt", limit=MAX_EXERCISE_PROMPT_CHARS, required=True)
+        criteria = [
+            _bounded_text(c, field="rubric criterion", limit=500, required=True) for c in (rubric_criteria or [])
+        ]
+        if len(criteria) > MAX_PROPOSAL_CRITERIA:
+            raise ValidationError(f"At most {MAX_PROPOSAL_CRITERIA} rubric criteria are accepted.")
+        if not 1 <= expected_minutes <= 240 or not 1 <= difficulty <= 5:
+            raise ValidationError("expected_minutes must be 1-240 and difficulty 1-5.")
+        digest = hashlib.sha256(json.dumps([skill_id, text, criteria]).encode("utf-8")).hexdigest()
+        rubric = {"criteria": [{"id": f"c{i}", "text": c, "mandatory": True} for i, c in enumerate(criteria, 1)]}
+        exercise = models.ExerciseVersion(
+            exercise_version_id=f"agent-{digest[:12]}@1",
+            exercise_id=f"agent-{digest[:12]}",
+            skill_id=skill_id,
+            skill_version=skill.current_version,
+            kind=ExerciseKind.TRANSFER,
+            difficulty=difficulty,
+            expected_minutes=expected_minutes,
+            verification_kind=VerificationKind.MANUAL_UNVERIFIED,
+            prompt=text,
+            rubric=rubric,
+            fixture_hash=digest,
+            test_hash=digest,
+            rubric_hash=digest,
+            quarantine_status=f"unverified:agent:{agent_client}",
+            is_transfer=True,
+        )
+        self.repo.upsert(exercise)
+        return _public_exercise_dict(exercise)
 
     def cancel_run(self, run_id: str) -> dict[str, Any]:
         with self._runs_lock:

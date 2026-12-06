@@ -103,6 +103,14 @@ class VerificationKind(StrEnum):
     REAL_LIBRARY_EXECUTION = "real_library_execution"
     RUBRIC_ONLY = "rubric_only"
     MANUAL_UNVERIFIED = "manual_unverified"
+    # Evidence sources that never come from FORGE's own runner.
+    MODEL_JUDGMENT = "model_judgment"
+    LEARNER_SELF_ATTESTATION = "learner_self_attestation"
+
+
+AGENT_EVIDENCE_SOURCES = frozenset(
+    {VerificationKind.MODEL_JUDGMENT, VerificationKind.LEARNER_SELF_ATTESTATION}
+)
 
 
 class MasteryLabel(StrEnum):
@@ -242,6 +250,8 @@ class Session(BaseModel):
     started_at: str
     updated_at: str
     completed_at: str | None = None
+    agent_client: str | None = None
+    context_summary: str = ""
 
 
 class Attempt(BaseModel):
@@ -301,6 +311,7 @@ class Grade(BaseModel):
     observed_facts: list[str] = Field(default_factory=list)
     supersedes_grade_id: str | None = None
     created_at: str
+    evidence_source: VerificationKind = VerificationKind.MODEL_JUDGMENT
 
 
 class LearningEvent(BaseModel):

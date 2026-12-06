@@ -20,6 +20,15 @@ Pinned Runner Images Built/Verified:
 - [x] Phase 5 Curriculum & ML Lab (`55a4378`): 8 curriculum packs (`50` skills, `18` quarantined runnable/simulated/Postgres/Rust/PDFium labs), `sample.pdf`, `ml_synthetic_events.csv`, `ml_lab.py` (`A23`-`A25`, `A30`)
 - [x] Phase 6 Application, UI, CLI & Release Gates: `ForgeService`, loopback/CSRF FastAPI server + static SPA serving, full `forge` CLI + `forge verify`, React 19 + TS + Vite SPA (`apps/web/`) with dark/light themes, EN/VI conceptual toggle, offline UX, `A32` accessibility suite, `README.md`, `traceability_matrix.md`, `performance_report.md` (`A28`-`A32`)
 
+## Agent-First Refactor (v1.1.0, uncommitted on `main`)
+- [x] Service: `agent_client` validation + attribution, session handoff bundle (`get_session`), `record_session_context`, closed-session guards, `propose_assessment`, `propose_transfer_exercise`, provider-free qualitative `pending` grades, shared `_record_regrade`
+- [x] Storage: `002_agent_first.sql` (`sessions.agent_client`, `sessions.context_summary`, `grades.evidence_source` with backfill)
+- [x] Adapters: `forge_core/mcp/` (24 tools, stdio `MCPServer`), `forge mcp`, `forge tool`
+- [x] Skill `skills/forge/SKILL.md`, setup `docs/agents/SETUP.md`, ADR-003, SPEC §2.0
+- [x] Web companion dashboard: evidence-source badges, last agent + handoff note, tutor only with a provider
+- [x] Tests: `tests/unit/test_agent_first.py`, `tests/integration/test_mcp_stdio.py` (real stdio, restart handoff, integrity, Docker run)
+- Agent verification: Claude Code and OpenCode connected locally; Codex config accepted (no live model call); Antigravity documented only
+
 ## Blocked / Environment Notes
 - `A02` live remote provider smoke test (`test_a02_live_provider_smoke`) is `BLOCKED` unless `FORGE_LIVE_PROVIDER_TEST=1` and remote API credentials + explicit consent are configured. In-process HTTP transport (`OpenAICompatibleProvider` & `AnthropicProvider`) passes locally.
 - Windows runtime execution was not tested on a native Windows host (path handling uses `pathlib.Path` + `PurePosixPath` cross-platform helpers).

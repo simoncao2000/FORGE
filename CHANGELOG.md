@@ -2,6 +2,25 @@
 
 All notable changes to FORGE are documented in this file.
 
+## [1.1.0] - 2026-12-05
+
+Agent-first release: the learner's coding agent teaches; FORGE validates and decides ([ADR-003](docs/decisions/003-agent-first-mcp.md)).
+
+### Added
+- **Stdio MCP server (`forge mcp`, `python -m forge_core.mcp`):** 24 typed `forge_*` tools, each a thin wrapper over one `ForgeService` method, built on the official `mcp` SDK.
+- **`forge tool` CLI:** calls the same tool table from the shell with JSON output, for agents without MCP.
+- **Agent attribution and handoff:** mutating tools take a validated `agent_client`; sessions store the last agent and a capped, untrusted `context_summary`; learning events record the agent; `get_session` returns objectives, completed activities, assistance history, and assessments so another agent can resume.
+- **Evidence sources:** `VerificationKind` adds `model_judgment` and `learner_self_attestation`; every grade stores `evidence_source` (migration `002_agent_first.sql` backfills existing rows).
+- **Agent proposals:** `propose_assessment` stores provisional judgments that never move mastery and rejects `verified_execution` claims; `propose_transfer_exercise` stores unverified exercises.
+- **Portable skill (`skills/forge/SKILL.md`)** and per-agent setup guide (`docs/agents/SETUP.md`).
+
+### Changed
+- Qualitative submissions no longer require a provider: without one they wait as `pending` for an agent proposal.
+- Closed sessions reject stage changes, new attempts, notes, and proposals.
+- `regrade_attempt` and proposals share one grade-recording path.
+- Web UI repositioned as a companion dashboard: evidence-source badges, last agent and handoff note, and the in-app tutor shown only when a provider is configured (the offline banner and offline tutor box are removed).
+- SPEC §2.0 makes agent-first use the primary V1 experience; the in-app provider is optional.
+
 ## [1.0.0] - 2026-12-05
 
 Initial v1 release implementing [SPEC.md](SPEC.md).

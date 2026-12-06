@@ -177,12 +177,10 @@ export function App() {
         </nav>
 
         <div className="status-strip">
-          {health?.offline_mode && (
-            <div className="offline-banner" role="status">
-              <StatusBadge symbol="⊘" label="Offline — Local Mode" tone="warning" />
-              <span>{copy.offlineBanner}</span>
-            </div>
-          )}
+          <div className="offline-banner" role="status">
+            <StatusBadge symbol="◎" label="Companion Dashboard" tone="info" />
+            <span>{copy.companionNote}</span>
+          </div>
           <div className="status-strip__pills">
             {health && (
               <StatusBadge

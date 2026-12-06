@@ -23,7 +23,9 @@ export type VerificationKind =
   | "simulated_environment"
   | "real_library_execution"
   | "rubric_only"
-  | "manual_unverified";
+  | "manual_unverified"
+  | "model_judgment"
+  | "learner_self_attestation";
 
 export type SessionStage =
   | "diagnose"
@@ -318,6 +320,8 @@ export interface SessionRecord {
   budget_minutes: number;
   stage: SessionStage;
   state: string;
+  agent_client?: string | null;
+  context_summary?: string;
 }
 
 export interface AttemptRecord {
@@ -373,6 +377,7 @@ export interface GradeRecord {
   feedback: string;
   model_opinion?: string | null;
   observed_facts: string[];
+  evidence_source?: VerificationKind;
 }
 
 export interface SubmitAttemptResponse {

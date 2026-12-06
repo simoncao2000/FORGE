@@ -14,7 +14,7 @@ The agent may build FORGE autonomously. FORGE itself MUST teach its learner to o
 
 An engineer can delegate specifications, implementation, tests and review to coding agents and produce impressive projects without developing the ability to explain, modify, debug or reproduce them. Completed tickets, generated code, tutorial consumption and green CI do not establish independent engineering competency.
 
-FORGE converts a learner's goals, real codebases and demonstrated gaps into an adaptive curriculum. It combines a project-aware tutor, a small executable lab environment, a knowledge graph, a probabilistic learner model, a spaced-review scheduler and a portfolio evidence system. The LLM supplies explanations, questions and feedback; the learning engine determines progression from evidence. A successful lesson ends with a skill the learner can use without an agent solving the task for them.
+FORGE converts a learner's goals, real codebases and demonstrated gaps into an adaptive curriculum. It combines a small executable lab environment, a knowledge graph, a probabilistic learner model, a spaced-review scheduler and a portfolio evidence system, exposed as a tool surface that the learner's own coding agent drives. The agent supplies explanations, questions and feedback; FORGE's learning engine validates and determines progression from evidence. A successful lesson ends with a skill the learner can use without an agent solving the task for them.
 
 ### 1.1 User and constraints
 
@@ -35,7 +35,19 @@ Not an autonomous feature-writing agent, general chat assistant, plagiarism dete
 
 ## 2. Product surfaces and primary experience
 
-The reference product is a local web application with a CLI. Default visual design: calm, dense enough for engineering work, keyboard-friendly, dark/light themes, no gamified streak pressure. The agent may use another delivery surface only if it preserves the same workflows, evidence and accessibility. The local UI must be usable without an LLM for browsing and reviewing existing material.
+### 2.0 Agent-first primary experience (V1)
+
+The primary V1 experience is: learner -> external coding agent (Claude Code, Codex, Antigravity, OpenCode or any MCP client) -> FORGE tools over a local stdio MCP server (`forge mcp`) or the equivalent CLI (`forge tool <name> key=value ...`) -> application services -> SQLite. The agent teaches; FORGE validates and decides. No provider configuration or API key inside FORGE is required on this path, and the core MUST work fully with no provider configured.
+
+- Every tool is a thin typed wrapper over one application-service method; MCP, CLI and HTTP are peer adapters over the same methods with no adapter-only business logic.
+- Every mutating tool takes an `agent_client` slug. Sessions persist the last agent client and an agent-written `context_summary` (length-capped, untrusted data). Learning events record the acting agent client. A session read returns objectives, attempts, completed activities, assistance history, assessments and the summary, so a different agent can resume without shared chat history.
+- Every grade names its evidence source: verified execution kinds from FORGE's runner, `model_judgment`, or `learner_self_attestation`. Agents may propose only the latter two; proposals are stored provisional, never change mastery, and only fill attempts awaiting qualitative assessment. Executable mastery requires verified execution through the existing policy.
+- No tool can set mastery, run SQL, fabricate run results, bypass hint and assistance tracking, read solutions or hidden tests outside the tracked hint path, or run learner code outside verified isolation (fail closed).
+- Agent-written transfer exercises are stored unverified (`manual_unverified`) and can never yield executable mastery.
+- A portable `skills/forge/SKILL.md` tells agents how to teach with these tools. FORGE cannot control an agent outside its tool boundary; it records consequences instead.
+- The in-app model provider (tutor, assessor, planner) is an optional secondary mode.
+
+The reference product also ships a local web application, repositioned as a companion dashboard over the same data, and a CLI. Default visual design: calm, dense enough for engineering work, keyboard-friendly, dark/light themes, no gamified streak pressure. The agent may use another delivery surface only if it preserves the same workflows, evidence and accessibility. The local UI must be usable without an LLM for browsing and reviewing existing material.
 
 ### 2.1 Home / daily mission
 
@@ -101,6 +113,7 @@ Reference implementation defaults (not mandatory): TypeScript UI with React, a P
 - `LearnerModel.update(skillState, observation) -> skillState`: deterministic, versioned.
 - `Scheduler.plan(state, budget, now) -> tasks`: ranked with reasons, stable ordering.
 - `EvidenceStore.append(event, idempotencyKey)`, `replay(version)`: immutable event semantics, transactionally persisted derived views.
+- Agent tool surface: one typed table of tools (`forge_core.mcp.tools`) served over stdio MCP and the `forge tool` CLI; see Section 2.0.
 
 ## 5. Curriculum and content contracts
 
@@ -294,6 +307,8 @@ forge import-diff <project-id> --commit <sha>
 forge evidence export --project <id> --out case-study.md
 forge backup --out backup
 forge verify
+forge mcp                                   # stdio MCP server for external agents
+forge tool [<name> key=value ...]           # call one agent tool; JSON output
 ```
 
 `doctor` reports toolchains, runner isolation, data directory, provider configuration, unavailable capabilities and remediation; no secret values. `verify` runs automated conformance tests and reports pass/fail/blocked separately. No command should silently trigger model charges or remote provisioning. Destructive operations require explicit confirmation, except cleanup of disposable lab workspaces.
@@ -443,7 +458,7 @@ This is a sample, not a fixed course or promise of mastery in seven days. The sc
 
 - Opt-in trained learner-model experiment from Section 7.4.
 - IDE extension exposing learning debt for agent-generated diffs.
-- Explicit agent integrations with scoped permissions and a learning-ticket import/export protocol.
+- Remote or multi-user agent integrations with scoped permissions beyond the local stdio tool surface of Section 2.0.
 - Adaptive interview generation from user-provided job descriptions.
 - More language runtimes and real cloud integrations with cost and permission guardrails.
 - Local embeddings, cross-project concept linking, optional graph visualization for source symbols.

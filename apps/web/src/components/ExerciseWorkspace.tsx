@@ -281,6 +281,12 @@ export function ExerciseWorkspace({
           <p className="muted-text">
             {session ? `Active session: ${session.session_id} (${session.stage})` : "Start a learning session to track loop stages."}
           </p>
+          {session?.agent_client && (
+            <p className="muted-text">
+              Last agent: <span className="mono">{session.agent_client}</span>
+              {session.context_summary ? <> — handoff note (agent-written): {session.context_summary}</> : null}
+            </p>
+          )}
         </div>
         {!session && (
           <button
@@ -626,6 +632,9 @@ export function ExerciseWorkspace({
                       }`}
                       tone={submitResult.grade.provisional ? "warning" : "info"}
                     />
+                    {submitResult.grade.evidence_source && (
+                      <VerificationBadge kind={submitResult.grade.evidence_source} />
+                    )}
                     {submitResult.grade.disagreement_flag && (
                       <StatusBadge symbol="⚠" label="Grader Disagreement Flagged" tone="warning" />
                     )}
@@ -646,10 +655,15 @@ export function ExerciseWorkspace({
             </div>
           )}
 
+          {offlineMode ? (
+            <div className="tutor-box" role="note">
+              <h4>{copy.project.tutorTitle}</h4>
+              <p className="muted-text">{copy.tutorOptionalNote}</p>
+            </div>
+          ) : (
           <form className="tutor-box" onSubmit={(e) => void handleAskTutor(e)}>
             <div className="tutor-box__header">
               <h4>{copy.project.tutorTitle}</h4>
-              {offlineMode && <StatusBadge symbol="⊘" label="Offline — Local Mode" tone="warning" />}
             </div>
             <div className="inline-form">
               <label htmlFor="tutor-question" className="sr-only">
@@ -705,6 +719,7 @@ export function ExerciseWorkspace({
               </div>
             )}
           </form>
+          )}
         </div>
       )}
     </section>

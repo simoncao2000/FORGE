@@ -1,0 +1,89 @@
+# Connect a coding agent to FORGE
+
+FORGE runs as a local stdio MCP server: `forge mcp`. Your agent teaches; FORGE stores progress, hints, evidence, mastery and reviews in `FORGE_HOME` (default `~/.forge`; `%LOCALAPPDATA%\forge` on Windows). No API key or provider configuration inside FORGE is needed.
+
+One-time prerequisites:
+
+```bash
+cd /path/to/forge
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.lock   # includes the `mcp` SDK
+.venv/bin/pip install -e . --no-deps                   # provides the `forge` entrypoint
+.venv/bin/forge init
+```
+
+Below, `FORGE` means the absolute path to `.venv/bin/forge` (for example `/Users/me/forge/.venv/bin/forge`; on Windows `C:\forge\.venv\Scripts\forge.exe`). Set `FORGE_HOME` in the server environment only if you want a non-default data directory.
+
+Then give the agent the portable skill at [`skills/forge/SKILL.md`](../../skills/forge/SKILL.md).
+
+## Claude Code — verified locally
+
+```bash
+claude mcp add --scope user forge -- FORGE mcp
+claude mcp list                      # expect: forge: ... - ✔ Connected
+mkdir -p ~/.claude/skills/forge && cp skills/forge/SKILL.md ~/.claude/skills/forge/SKILL.md
+```
+
+Verified with Claude Code 2.1.336: `claude mcp add --scope local` in a temporary directory, `claude mcp list` reported `✔ Connected`, then the entry was removed.
+
+## Codex — config verified locally, live tool call not verified
+
+```bash
+codex mcp add forge -- FORGE mcp
+```
+
+or add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.forge]
+command = "FORGE"
+args = ["mcp"]
+```
+
+Copy the skill to wherever your Codex setup loads skills, or paste it into `AGENTS.md`. Verified with codex-cli 0.173.0 against a temporary `CODEX_HOME`: `codex mcp add` wrote the block above and `codex mcp list` showed it enabled. A model session calling the tools was not run.
+
+## OpenCode — verified locally
+
+`opencode.json` in your project (or your global OpenCode config):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "forge": { "type": "local", "command": ["FORGE", "mcp"], "enabled": true }
+  }
+}
+```
+
+Verified with OpenCode 2.4.4: `OPENCODE_CONFIG=./opencode.json opencode mcp list` reported `✓ forge connected`. Add the skill text to your OpenCode agent instructions.
+
+## Antigravity — documented, not verified
+
+Add to `~/.gemini/antigravity/mcp_config.json`:
+
+```json
+{ "mcpServers": { "forge": { "command": "FORGE", "args": ["mcp"] } } }
+```
+
+Copy the skill to `~/.gemini/antigravity/skills/forge/SKILL.md`. The Antigravity CLI has no MCP listing command, so this was not exercised.
+
+## Any other MCP client — documented, not verified
+
+Configure a stdio server with command `FORGE` and argument `mcp` (or `python -m forge_core.mcp` with `services/core` on `PYTHONPATH`). The server advertises 24 `forge_*` tools with JSON schemas and usage instructions. The protocol path itself is covered by `tests/integration/test_mcp_stdio.py`, which drives the server over real stdio with the official MCP client.
+
+## CLI-only fallback — verified locally
+
+Agents without MCP can call the same tools through the shell:
+
+```bash
+forge tool                                                  # list tools
+forge tool forge_get_mission minutes=30
+forge tool forge_start_session agent_client=my-agent topic=backend.transactions.isolation
+forge tool forge_request_hint agent_client=my-agent attempt_id=att-123 level=H1
+```
+
+Values parse as JSON when valid (`budget_minutes=20`, `criteria='[{"criterion_id":"c1","passed":true}]'`), otherwise as strings. Output is JSON. Exit codes: 0 success, 1 FORGE rejected the call, 2 invalid arguments.
+
+## Optional: in-app tutor
+
+The web dashboard (`forge serve`) works without a provider. Configuring a model provider in `forge.yaml` enables the optional in-app tutor and assessor; the agent path does not need it.

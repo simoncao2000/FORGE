@@ -2,7 +2,8 @@ import type { ExerciseVersion, ExplanationLocale, SessionStage } from "./types";
 
 export interface LocaleStrings {
   appSubtitle: string;
-  offlineBanner: string;
+  companionNote: string;
+  tutorOptionalNote: string;
   isolationReady: string;
   isolationUnavailable: string;
   nav: {
@@ -57,9 +58,11 @@ export interface LocaleStrings {
 }
 
 const EN_COPY: LocaleStrings = {
-  appSubtitle: "Adaptive Engineering Mentor — Local-first evidence over AI shortcuts",
-  offlineBanner:
-    "Local offline mode active (no remote LLM configured). Skill atlas, daily mission, isolated labs, ML learning lab, and portfolio export remain fully available.",
+  appSubtitle: "Companion dashboard — your coding agent teaches, FORGE verifies and remembers",
+  companionNote:
+    "Agents connect with `forge mcp`. Progress, hints, evidence, and reviews they record appear here.",
+  tutorOptionalNote:
+    "The in-app tutor is optional and not configured. Ask your connected agent instead; it records hints and evidence through FORGE.",
   isolationReady: "Isolation Ready (--network=none)",
   isolationUnavailable: "Manual Only (Container isolation unavailable)",
   nav: {
@@ -131,9 +134,11 @@ const EN_COPY: LocaleStrings = {
 };
 
 const VI_COPY: LocaleStrings = {
-  appSubtitle: "Cố vấn Kỹ thuật Thích ứng — Ưu tiên bằng chứng thực hành local",
-  offlineBanner:
-    "Chế độ Offline Local đang bật (chưa cấu hình LLM từ xa). Skill Atlas, Mission hằng ngày, Lab cô lập, ML Learning Lab và Portfolio Export vẫn hoạt động đầy đủ.",
+  appSubtitle: "Bảng điều khiển đồng hành — agent dạy, FORGE xác minh và ghi nhớ",
+  companionNote:
+    "Agent kết nối qua `forge mcp`. Tiến độ, gợi ý, bằng chứng và lịch ôn tập do agent ghi lại sẽ hiển thị tại đây.",
+  tutorOptionalNote:
+    "Tutor trong ứng dụng là tùy chọn và chưa được cấu hình. Hãy hỏi agent đã kết nối; agent ghi lại gợi ý và bằng chứng qua FORGE.",
   isolationReady: "Isolation Ready (--network=none)",
   isolationUnavailable: "Manual Only (Không có container cô lập)",
   nav: {

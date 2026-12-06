@@ -284,7 +284,47 @@ def build_parser() -> argparse.ArgumentParser:
     ver_p = subparsers.add_parser("verify", help="Run conformance suite and report A01-A32 gates.")
     ver_p.add_argument("--json", action="store_true", help="Emit JSON report.")
 
+    subparsers.add_parser("mcp", help="Serve FORGE agent tools over stdio (Model Context Protocol).")
+    tool_p = subparsers.add_parser("tool", help="Call one agent tool directly; JSON output. Omit name to list.")
+    tool_p.add_argument("name", nargs="?", default=None, help="Tool name, e.g. forge_get_mission.")
+    tool_p.add_argument("args", nargs="*", metavar="key=value", help="Tool arguments; values parse as JSON if valid.")
+
     return parser
+
+
+def _parse_tool_args(pairs: list[str]) -> dict[str, Any]:
+    parsed: dict[str, Any] = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        if not sep or not key:
+            raise ValueError(f"Expected key=value, got '{pair}'.")
+        try:
+            parsed[key] = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed[key] = raw
+    return parsed
+
+
+def _run_tool(args: argparse.Namespace) -> int:
+    from pydantic import ValidationError as ArgumentError
+
+    from forge_core.mcp.server import bind_tool
+    from forge_core.mcp.tools import TOOLS
+
+    if args.name is None:
+        _print_json({name: (fn.__doc__ or "").splitlines()[0] for name, fn in TOOLS.items()})
+        return 0
+    fn = TOOLS.get(args.name)
+    if fn is None:
+        print(f"Unknown tool '{args.name}'. Run 'forge tool' to list tools.", file=sys.stderr)
+        return 2
+    try:
+        kwargs = _parse_tool_args(args.args)
+        _print_json(bind_tool(fn, ForgeService(forge_home=args.home))(**kwargs))
+    except (ValueError, ArgumentError) as exc:
+        print(f"Invalid arguments: {exc}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -294,6 +334,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "verify":
             return _run_verify(args)
+        if args.command == "mcp":
+            from forge_core.mcp.server import run_stdio
+
+            run_stdio(args.home)
+            return 0
+        if args.command == "tool":
+            return _run_tool(args)
 
         svc = ForgeService(forge_home=args.home)
 

@@ -5,16 +5,25 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![TypeScript + React](https://img.shields.io/badge/ui-React%2019%20%2B%20TypeScript-3178C6.svg)](apps/web/package.json)
 
-Local-first adaptive engineering mentor that converts real codebases, coding-agent workflows, and verified gaps into an explainable curriculum. LLM adapters supply explanations and draft rubrics; a deterministic Bayesian Knowledge Tracing (BKT), spaced-review, and evidence-policy engine controls mastery progression.
+Local-first adaptive engineering mentor driven by the coding agent you already use. Your agent (Claude Code, Codex, Antigravity, OpenCode, any MCP client) teaches; FORGE validates and decides. A deterministic Bayesian Knowledge Tracing (BKT), spaced-review, and evidence-policy engine controls mastery progression, isolated runners verify code, and every grade names its evidence source. No API key is needed inside FORGE.
+
+## Use with your coding agent
+
+```bash
+claude mcp add --scope user forge -- "$PWD/.venv/bin/forge" mcp
+mkdir -p ~/.claude/skills/forge && cp skills/forge/SKILL.md ~/.claude/skills/forge/
+```
+
+Then ask your agent to teach you a skill. Setup for Codex, Antigravity, OpenCode, generic MCP clients and a CLI-only fallback (`forge tool <name> key=value ...`) is in [docs/agents/SETUP.md](docs/agents/SETUP.md). The design is recorded in [ADR-003](docs/decisions/003-agent-first-mcp.md).
 
 ## Architecture
 
 ```text
-React SPA (apps/web) / CLI (forge)
-  -> Loopback FastAPI + CSRF/Session Middleware -> ForgeService
+Coding agent -> stdio MCP (forge mcp) / CLI (forge tool) -> ForgeService
+React companion dashboard (apps/web) -> Loopback FastAPI + CSRF/Session Middleware -> ForgeService
       -> Curriculum DAG & 8 Content Packs (50 skills)
       -> Deterministic BKT + Mastery Policy + ZoneInfo Spaced Scheduler
-      -> FTS5 SourceIndex (SSRF-safe opt-in fetch) + ProviderGateway
+      -> FTS5 SourceIndex (SSRF-safe opt-in fetch) + optional ProviderGateway (in-app tutor)
       -> Read-Only Git Snapshot Indexer, Handoff & Diff-Import Workflow
       -> TrustedTestController -> Isolated Docker Runners (--network=none)
       -> SQLite (WAL + FTS5) + Append-Only Evidence Ledger
@@ -91,6 +100,8 @@ forge serve --host 127.0.0.1 --port 8420
 - `forge backup --out backup.db` / `forge restore --in backup.db --yes` — Atomic SQLite backup and integrity-checked restore.
 - `forge delete [--project <id>] [--skill <id>] [--all] --yes` — Scoped deletion with deterministic view replay.
 - `forge verify [--json]` — Run `A01`–`A32` conformance gates and report `PASSED`, `FAILED`, or `BLOCKED` honestly.
+- `forge mcp` — Serve the 24 `forge_*` agent tools over stdio MCP.
+- `forge tool [<name> key=value ...]` — Call one agent tool directly with JSON output; omit the name to list tools.
 
 ## Security, Privacy & Scope
 

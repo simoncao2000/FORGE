@@ -1,0 +1,362 @@
+pack_id: pack.aws
+version: 1
+title: AWS IAM, Storage, and Boundaries
+track: cloud
+
+sources:
+  - origin: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html
+    source_kind: official_doc
+    title: AWS IAM Policy Evaluation Logic
+    version_or_commit: aws-iam-2026
+    retrieved_at: "2026-12-05"
+    retrieval_status: cached
+    content: |
+      By default all requests are implicitly denied. An explicit Deny in any applicable policy (identity, resource,
+      permission boundary, or SCP) overrides any Allow. Within a single account, an explicit Allow in either an
+      identity policy or S3 bucket policy permits the request when no explicit Deny applies.
+
+  - origin: https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html
+    source_kind: official_doc
+    title: Amazon S3 Bucket Policy and Presigned URLs
+    version_or_commit: aws-s3-2026
+    retrieved_at: "2026-12-05"
+    retrieval_status: cached
+    content: |
+      Bucket-level actions (`s3:ListBucket`) target the bucket ARN `arn:aws:s3:::bucket`, while object-level actions
+      (`s3:GetObject`, `s3:PutObject`) target `arn:aws:s3:::bucket/*`. Presigned URLs inherit the signer's IAM
+      permissions and expire at `issued_at + expires_in` for the signed HTTP method and key only.
+
+  - origin: https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html
+    source_kind: official_doc
+    title: AWS VPC Gateway Endpoints for S3
+    version_or_commit: aws-vpc-2026
+    retrieved_at: "2026-12-05"
+    retrieval_status: cached
+    content: |
+      VPC Gateway Endpoints route private subnet S3 traffic directly inside AWS without traversing a NAT Gateway,
+      eliminating per-GB NAT Gateway data processing charges and avoiding public internet egress.
+
+skills:
+  - skill_id: aws.iam.policies
+    version: 1
+    title: IAM Policy Evaluation and Least Privilege
+    description: Trace explicit Deny, explicit Allow, implicit Deny, and wildcard ARN matching across identity and resource policies.
+    is_practical: true
+    objectives: [conceptual, debugging]
+    prerequisites: [backend.auth.jwt_claims]
+    sources:
+      - https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html
+    misconceptions:
+      - id: allow-beats-deny
+        summary: Assuming an IAM user `Allow` statement overrides an explicit `Deny` in a bucket or boundary policy.
+        remediation: Always check all matching `Deny` statements across all policies before granting `Allow`.
+
+  - skill_id: aws.s3.access_control
+    version: 1
+    title: S3 Bucket vs Object ARNs and Access Control
+    description: Distinguish bucket ARNs from object key ARNs and diagnose S3 AccessDenied failures in simulated policy fixtures.
+    is_practical: true
+    objectives: [conceptual, implementation, debugging]
+    prerequisites: [aws.iam.policies]
+    sources:
+      - https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html
+    misconceptions:
+      - id: bucket-arn-covers-objects
+        summary: Granting `arn:aws:s3:::bucket` without `arn:aws:s3:::bucket/*` and expecting `s3:GetObject` to succeed.
+        remediation: Scope `ListBucket` to the bucket ARN and object actions (`GetObject`, `PutObject`) to `bucket/*`.
+
+  - skill_id: aws.s3.presigned_urls
+    version: 1
+    title: S3 Presigned URL Scopes and Expiration
+    description: Enforce HTTP verb, bucket/key scope, signer authority, and TTL bounds on presigned object transfers.
+    is_practical: true
+    objectives: [conceptual, implementation]
+    prerequisites: [aws.s3.access_control, fundamentals.http.basics]
+    sources:
+      - https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html
+    misconceptions:
+      - id: presigned-bypasses-iam
+        summary: Thinking a presigned URL works even if the signing IAM role lacks permission on the target key.
+        remediation: Verify the signer holds valid IAM permission at request time and check verb, scope, and expiration.
+
+  - skill_id: aws.network.compute_boundaries
+    version: 1
+    title: VPC Subnets, NAT Gateways, and Endpoint Boundaries
+    description: Reason about private compute egress, VPC Gateway Endpoints for S3, and security boundaries.
+    is_practical: false
+    objectives: [conceptual, transfer]
+    prerequisites: [aws.iam.policies]
+    sources:
+      - https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html
+    misconceptions:
+      - id: nat-required-for-s3
+        summary: Routing private-subnet S3 traffic through a paid NAT Gateway instead of a free VPC S3 Gateway Endpoint.
+        remediation: Attach a VPC Gateway Endpoint for S3 to private route tables for zero NAT data-processing cost.
+
+  - skill_id: aws.ops.billing_failures
+    version: 1
+    title: AWS Operational Failure Modes and Billing Guardrails
+    description: Prevent unexpected NAT/S3/compute bills via budgets, lifecycle cleanup, concurrency bounds, and IAM guardrails.
+    is_practical: false
+    objectives: [conceptual, debugging]
+    prerequisites: [aws.s3.access_control, aws.network.compute_boundaries]
+    sources:
+      - https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html
+    misconceptions:
+      - id: unbounded-retries-free
+        summary: Leaving unthrottled serverless retries or incomplete multipart uploads without lifecycle/budget limits.
+        remediation: Set AWS Budgets alarms, S3 multipart-upload abort rules, and bounded retry/concurrency caps.
+
+exercises:
+  - exercise_id: aws-diag-iam-eval
+    version: 1
+    skill_id: aws.iam.policies
+    skill_version: 1
+    kind: diagnostic
+    difficulty: 2
+    expected_minutes: 5
+    runner: manual
+    verification_kind: rubric_only
+    simulation_label: null
+    prompt: |
+      An IAM role has `Allow s3:ListBucket` and `s3:GetObject` on `arn:aws:s3:::docs-bucket`, yet `GetObject`
+      returns `AccessDenied` while `ListBucket` succeeds. Explain why, and explain how an S3 bucket `Deny`
+      interacts with this role policy.
+    prompt_vi: |
+      Một IAM role có `Allow s3:ListBucket` và `s3:GetObject` trên `arn:aws:s3:::docs-bucket`, nhưng `GetObject`
+      vẫn bị `AccessDenied` trong khi `ListBucket` chạy được. Giải thích nguyên nhân và tác động của explicit `Deny`
+      trong bucket policy.
+    starter_code: ""
+    file_allowlist: ["response.md"]
+    entry_command_template: null
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+    hints:
+      H1: Compare the ARN format required by bucket-level vs object-level S3 actions.
+      H2: "`s3:GetObject` requires `arn:aws:s3:::docs-bucket/*`."
+      H3: Explicit `Deny` in either identity or bucket policy overrides any `Allow`.
+      H4: See solutions/iam_s3_diag.md.
+    rubric:
+      version: "1"
+      criteria:
+        - id: bucket-vs-object-arn
+          description: Identifies missing `/*` object ARN suffix for `s3:GetObject`.
+          mandatory: true
+        - id: explicit-deny-precedence
+          description: States explicit `Deny` overrides any `Allow`.
+          mandatory: true
+    public_tests: []
+    protected_tests: []
+    solution_ref: solutions/iam_s3_diag.md
+    negative_solution_ref: solutions/iam_s3_diag_bad.md
+
+  - exercise_id: aws-debug-s3-denied
+    version: 1
+    skill_id: aws.s3.access_control
+    skill_version: 1
+    kind: debugging
+    difficulty: 2
+    expected_minutes: 15
+    runner: aws-sim
+    verification_kind: simulated_environment
+    simulation_label: "Simulated AWS IAM & S3 fixture environment (not live AWS)"
+    prompt: |
+      In the simulated AWS IAM & S3 fixture sandbox (NOT live AWS), fix `evaluate_iam_and_s3(payload)` so it
+      properly evaluates all identity and bucket policy statements:
+      - Any matching `Deny` returns `{"allowed":false,"decision":"explicit_deny","simulated":true}`.
+      - Otherwise any matching `Allow` returns `{"allowed":true,"decision":"explicit_allow","simulated":true}`.
+      - Otherwise return `{"allowed":false,"decision":"implicit_deny","simulated":true}`.
+    prompt_vi: |
+      Trong sandbox mô phỏng AWS IAM & S3 (KHÔNG phải AWS thật), hãy sửa `evaluate_iam_and_s3(payload)` để đánh giá
+      đúng tất cả policy statements: bất kỳ `Deny` nào khớp đều trả về `explicit_deny` trước mọi `Allow`, nếu chỉ có
+      `Allow` trả về `explicit_allow`, và mặc định trả về `implicit_deny`.
+    starter_code: |
+      import fnmatch, json, sys
+
+      def evaluate_iam_and_s3(payload: dict) -> dict:
+          # Fix: explicit Deny must beat Allow!
+          raise NotImplementedError
+
+      if __name__ == "__main__":
+          data = json.loads(sys.stdin.read())
+          print(json.dumps(evaluate_iam_and_s3(data), sort_keys=True, separators=(",", ":")))
+    file_allowlist: ["solution.py"]
+    entry_command_template: aws_sim
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+      pids_limit: 64
+      max_output_kib: 64
+    hints:
+      H1: Do not return early on `Allow` before scanning remaining statements for `Deny`.
+      H2: Support `Action` and `Resource` as either a single string or a list of strings with glob matching.
+      H3: Track `has_allow` while scanning, return immediately on matching `Deny`, then return `Allow` or `implicit_deny`.
+      H4: See solutions/iam_s3_eval.py.
+    rubric:
+      version: "1"
+      criteria:
+        - id: explicit-deny-wins
+          description: Returns `explicit_deny` whenever both Allow and Deny match.
+          mandatory: true
+        - id: arn-wildcard-matching
+          description: Distinguishes bucket ARN vs object `/*` ARN matches and defaults to `implicit_deny`.
+          mandatory: true
+    public_tests:
+      - name: explicit_deny_overrides_allow
+        input_json: '{"action":"s3:GetObject","resource":"arn:aws:s3:::docs/secret.pdf","identity_statements":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::docs/*"}],"bucket_statements":[{"Effect":"Deny","Action":"s3:*","Resource":"arn:aws:s3:::docs/secret.pdf"}]}'
+        expected_json: '{"allowed":false,"decision":"explicit_deny","simulated":true}'
+      - name: object_allow_succeeds
+        input_json: '{"action":"s3:GetObject","resource":"arn:aws:s3:::docs/guide.pdf","identity_statements":[{"Effect":"Allow","Action":["s3:GetObject"],"Resource":["arn:aws:s3:::docs/*"]}],"bucket_statements":[]}'
+        expected_json: '{"allowed":true,"decision":"explicit_allow","simulated":true}'
+    protected_tests:
+      - name: bucket_arn_does_not_allow_object
+        input_json: '{"action":"s3:GetObject","resource":"arn:aws:s3:::docs/guide.pdf","identity_statements":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::docs"}],"bucket_statements":[]}'
+        expected_json: '{"allowed":false,"decision":"implicit_deny","simulated":true}'
+    solution_ref: solutions/iam_s3_eval.py
+    negative_solution_ref: solutions/iam_s3_eval_bad.py
+
+  - exercise_id: aws-impl-presigned-url
+    version: 1
+    skill_id: aws.s3.presigned_urls
+    skill_version: 1
+    kind: implementation
+    difficulty: 2
+    expected_minutes: 15
+    runner: aws-sim
+    verification_kind: simulated_environment
+    simulation_label: "Simulated AWS IAM & S3 fixture environment (not live AWS)"
+    prompt: |
+      Implement `verify_presigned_request(payload)` in the simulated S3 fixture sandbox (NOT live AWS) checking:
+      1) `grant.signer_has_permission` is True (`signer_unauthorized`),
+      2) `request.method == grant.method` (`method_mismatch`),
+      3) `request.bucket == grant.bucket` and `request.key == grant.key` (`scope_mismatch`),
+      4) `request.now_epoch < grant.issued_at + grant.expires_in` (`expired_url`).
+      Return `{"valid":bool,"reason":str,"simulated":true}`.
+    prompt_vi: |
+      Cài đặt `verify_presigned_request(payload)` trong sandbox mô phỏng S3 (KHÔNG phải AWS thật) kiểm tra:
+      quyền signer (`signer_unauthorized`), HTTP method (`method_mismatch`), phạm vi bucket/key (`scope_mismatch`),
+      và thời hạn `now_epoch < issued_at + expires_in` (`expired_url`). Trả về `{"valid":bool,"reason":str,"simulated":true}`.
+    starter_code: |
+      import json, sys
+
+      def verify_presigned_request(payload: dict) -> dict:
+          raise NotImplementedError
+
+      if __name__ == "__main__":
+          data = json.loads(sys.stdin.read())
+          print(json.dumps(verify_presigned_request(data), sort_keys=True, separators=(",", ":")))
+    file_allowlist: ["solution.py"]
+    entry_command_template: aws_sim
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+      pids_limit: 64
+      max_output_kib: 64
+    hints:
+      H1: Validate signer permission before accepting any URL parameters.
+      H2: Enforce exact HTTP verb equality (`GET` vs `PUT`) and exact bucket + key equality.
+      H3: Treat `now_epoch >= issued_at + expires_in` as expired.
+      H4: See solutions/presigned_validator.py.
+    rubric:
+      version: "1"
+      criteria:
+        - id: checks-ttl-and-method
+          description: Rejects expired URLs and mismatched HTTP methods (`PUT` against `GET` grant).
+          mandatory: true
+        - id: checks-signer-and-scope
+          description: Rejects unauthorized signers and cross-bucket or cross-key access.
+          mandatory: true
+    public_tests:
+      - name: valid_get_before_expiry
+        input_json: '{"grant":{"signer_has_permission":true,"method":"GET","bucket":"uploads","key":"a.pdf","issued_at":1000,"expires_in":300},"request":{"method":"GET","bucket":"uploads","key":"a.pdf","now_epoch":1200}}'
+        expected_json: '{"reason":"ok","simulated":true,"valid":true}'
+    protected_tests:
+      - name: expired_presigned_url
+        input_json: '{"grant":{"signer_has_permission":true,"method":"GET","bucket":"uploads","key":"a.pdf","issued_at":1000,"expires_in":300},"request":{"method":"GET","bucket":"uploads","key":"a.pdf","now_epoch":1300}}'
+        expected_json: '{"reason":"expired_url","simulated":true,"valid":false}'
+      - name: put_rejected_on_get_grant
+        input_json: '{"grant":{"signer_has_permission":true,"method":"GET","bucket":"uploads","key":"a.pdf","issued_at":1000,"expires_in":300},"request":{"method":"PUT","bucket":"uploads","key":"a.pdf","now_epoch":1100}}'
+        expected_json: '{"reason":"method_mismatch","simulated":true,"valid":false}'
+    solution_ref: solutions/presigned_validator.py
+    negative_solution_ref: solutions/presigned_validator_bad.py
+
+  - exercise_id: aws-transfer-vpc-billing
+    version: 1
+    skill_id: aws.network.compute_boundaries
+    skill_version: 1
+    kind: transfer
+    difficulty: 3
+    expected_minutes: 10
+    runner: manual
+    verification_kind: rubric_only
+    simulation_label: null
+    prompt: |
+      A batch worker in a private VPC subnet downloads 20 TB/month from S3 and triggers an unexpected NAT Gateway bill.
+      Recommend the minimal network boundary change and two operational billing guardrails.
+    prompt_vi: |
+      Một worker chạy trong private subnet của VPC tải 20 TB/tháng từ S3 và làm hoá đơn NAT Gateway tăng vọt.
+      Hãy đề xuất thay đổi ranh giới mạng tối thiểu cùng hai biện pháp phòng ngừa chi phí bất ngờ.
+    starter_code: ""
+    file_allowlist: ["response.md"]
+    entry_command_template: null
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+    hints:
+      H1: Why does private-subnet S3 traffic hit the NAT Gateway by default?
+      H2: Attach a VPC Gateway Endpoint for S3 to the private subnet route table.
+      H3: Combine AWS Budgets alerts with S3 multipart lifecycle rules and least-privilege IAM.
+      H4: See solutions/vpc_billing_transfer.md.
+    rubric:
+      version: "1"
+      criteria:
+        - id: s3-gateway-endpoint
+          description: Recommends adding an S3 VPC Gateway Endpoint to bypass NAT Gateway data-processing fees.
+          mandatory: true
+        - id: billing-guardrails
+          description: Includes concrete operational guardrails (budget alerts, lifecycle rules, least privilege).
+          mandatory: true
+    public_tests: []
+    protected_tests: []
+    solution_ref: solutions/vpc_billing_transfer.md
+    negative_solution_ref: solutions/vpc_billing_transfer_bad.md
+
+  - exercise_id: aws-recall-explicit-deny
+    version: 1
+    skill_id: aws.ops.billing_failures
+    skill_version: 1
+    kind: recall
+    difficulty: 1
+    expected_minutes: 5
+    runner: manual
+    verification_kind: rubric_only
+    simulation_label: null
+    prompt: |
+      State the three-step IAM policy evaluation precedence rule and two controls that cap runaway cloud charges.
+    prompt_vi: |
+      Nêu quy tắc thứ tự ưu tiên 3 bước khi đánh giá IAM policy và hai cơ chế kiểm soát chi phí cloud ngoài tầm kiểm soát.
+    starter_code: ""
+    file_allowlist: ["response.md"]
+    entry_command_template: null
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+    hints:
+      H1: Start from default implicit deny, then explicit deny, then explicit allow.
+      H2: Remember budgets alarms, concurrency caps, and S3 lifecycle cleanup.
+      H3: Explicit Deny always beats Allow.
+      H4: See solutions/explicit_deny_recall.md.
+    rubric:
+      version: "1"
+      criteria:
+        - id: iam-precedence
+          description: States implicit deny default, explicit deny override, and explicit allow requirement.
+          mandatory: true
+        - id: cost-controls
+          description: Names at least two operational cost/billing controls.
+          mandatory: true
+    public_tests: []
+    protected_tests: []
+    solution_ref: solutions/explicit_deny_recall.md
+    negative_solution_ref: solutions/explicit_deny_recall_bad.md

@@ -17,6 +17,7 @@ from forge_core.learning.graph import (
     load_curriculum,
 )
 from forge_core.learning.mastery import effective_display_label, replay_learning_state
+from forge_core.learning.ml_lab import MLLabResult, compute_bkt_trace, run_ml_learning_lab
 from forge_core.learning.scheduler import DailyPlan, Recommendation, Scheduler, review_date, schedule_review, utc
 
 __all__ = [
@@ -28,12 +29,14 @@ __all__ = [
     "EPSILON",
     "LearnerModel",
     "LearningEvaluationReport",
+    "MLLabResult",
     "MODEL_VERSION",
     "MetricRate",
     "Recommendation",
     "Scheduler",
     "SkillEvaluationSummary",
     "check_content_migration",
+    "compute_bkt_trace",
     "convert_attempt_to_assisted",
     "effective_display_label",
     "evaluate_learning_effectiveness",
@@ -43,6 +46,7 @@ __all__ = [
     "request_hint",
     "reveal_solution",
     "review_date",
+    "run_ml_learning_lab",
     "schedule_review",
     "utc",
 ]

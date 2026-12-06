@@ -1,0 +1,402 @@
+pack_id: pack.backend_supabase
+version: 1
+title: Backend and Supabase PostgreSQL
+track: backend
+
+sources:
+  - origin: https://www.postgresql.org/docs/16/ddl-rowsecurity.html
+    source_kind: official_doc
+    title: PostgreSQL 16 Row Security Policies
+    version_or_commit: pg-16
+    retrieved_at: "2026-12-05"
+    retrieval_status: cached
+    content: |
+      When row-level security (RLS) is enabled via `ALTER TABLE ... ENABLE ROW LEVEL SECURITY`, all non-owner access
+      defaults to deny unless an explicit permissive policy matches. Policies use `USING` for existing rows (SELECT,
+      UPDATE, DELETE) and `WITH CHECK` for newly written rows (INSERT, UPDATE).
+
+  - origin: https://supabase.com/docs/guides/database/postgres/row-level-security
+    source_kind: official_doc
+    title: Supabase Row Level Security Guide
+    version_or_commit: supabase-2026
+    retrieved_at: "2026-12-05"
+    retrieval_status: cached
+    content: |
+      Supabase binds authenticated JWT claims into PostgreSQL session settings and `auth.uid()`. In local PostgreSQL
+      emulation without Supabase Cloud, identity is simulated via PostgreSQL roles (`current_user`) or GUC settings
+      such as `current_setting('app.current_user', true)`. Do not assume managed cloud features outside Postgres 16.
+
+  - origin: https://www.postgresql.org/docs/16/transaction-iso.html
+    source_kind: official_doc
+    title: PostgreSQL 16 Transaction Isolation
+    version_or_commit: pg-16
+    retrieved_at: "2026-12-05"
+    retrieval_status: cached
+    content: |
+      Read Committed sees commits completed before each statement starts. Repeatable Read freezes one snapshot for the
+      entire transaction and throws SQLSTATE 40001 on concurrent update conflicts, requiring idempotent caller retries.
+
+  - origin: https://supabase.com/docs/guides/realtime/postgres-changes
+    source_kind: official_doc
+    title: Supabase Realtime Authorization and Broadcast
+    version_or_commit: supabase-2026
+    retrieved_at: "2026-12-05"
+    retrieval_status: cached
+    content: |
+      Postgres Changes enforce RLS policies before delivering row events to subscribed clients; Broadcast/Presence
+      channels require explicit channel authorization policies so non-owners cannot subscribe to private topics.
+
+skills:
+  - skill_id: backend.sql.joins_indexes
+    version: 1
+    title: SQL Joins, Filters, and Composite Indexes
+    description: Write accurate INNER vs LEFT joins and design composite indexes matching equality-before-sort predicates.
+    is_practical: true
+    objectives: [conceptual, implementation]
+    prerequisites: [fundamentals.complexity.analysis]
+    sources:
+      - https://www.postgresql.org/docs/16/transaction-iso.html
+    misconceptions:
+      - id: left-join-where-trap
+        summary: Filtering right-table columns in `WHERE`, silently converting `LEFT JOIN` into `INNER JOIN`.
+        remediation: Move right-table conditions into the `JOIN ... ON` clause when unmatched left rows must remain.
+
+  - skill_id: backend.schema.modeling
+    version: 1
+    title: Relational Schema Modeling and Constraints
+    description: Enforce ownership, foreign keys, uniqueness, and check invariants in PostgreSQL schemas rather than only app code.
+    is_practical: true
+    objectives: [conceptual, implementation]
+    prerequisites: [backend.sql.joins_indexes]
+    sources:
+      - https://www.postgresql.org/docs/16/ddl-rowsecurity.html
+    misconceptions:
+      - id: app-only-integrity
+        summary: Relying solely on application checks instead of foreign keys, NOT NULL, and CHECK constraints.
+        remediation: Encode structural invariants directly in DDL constraints so concurrent writers cannot violate them.
+
+  - skill_id: backend.migrations.safety
+    version: 1
+    title: Safe Zero-Downtime Schema Migrations
+    description: Plan expand-and-contract migrations avoiding long ACCESS EXCLUSIVE table locks and broken mixed-version reads.
+    is_practical: true
+    objectives: [conceptual, transfer]
+    prerequisites: [backend.schema.modeling]
+    sources:
+      - https://www.postgresql.org/docs/16/transaction-iso.html
+    misconceptions:
+      - id: destructive-rename-in-place
+        summary: Renaming columns or adding blocking NOT NULL constraints while old application pods still run.
+        remediation: Expand with dual-writes, backfill in small batches, validate constraints NOT VALID first, then contract.
+
+  - skill_id: backend.auth.jwt_claims
+    version: 1
+    title: Authentication and JWT Claim Validation
+    description: Verify JWT algorithm allowlists, expiration timestamps, and subject identity claims strictly at boundaries.
+    is_practical: true
+    objectives: [conceptual, implementation, debugging]
+    prerequisites: [fundamentals.http.basics, fundamentals.api.contracts]
+    sources:
+      - https://supabase.com/docs/guides/database/postgres/row-level-security
+    misconceptions:
+      - id: accept-alg-none
+        summary: Trusting decoded JWT claims without enforcing an explicit algorithm allowlist and checking `exp`.
+        remediation: Pin allowed signing algorithms (never `none`), reject expired tokens, and require non-empty `sub`.
+
+  - skill_id: backend.rls.owner_policy
+    version: 1
+    title: PostgreSQL Row-Level Security (RLS) Ownership Policies
+    description: Author and verify table RLS policies isolating owner reads and writes across authenticated database roles.
+    is_practical: true
+    objectives: [conceptual, implementation, debugging, transfer]
+    prerequisites: [backend.schema.modeling, backend.auth.jwt_claims]
+    sources:
+      - https://www.postgresql.org/docs/16/ddl-rowsecurity.html
+      - https://supabase.com/docs/guides/database/postgres/row-level-security
+    misconceptions:
+      - id: using-true-without-owner
+        summary: Writing `USING (true)` or enabling RLS on SELECT while forgetting `WITH CHECK` on INSERT/UPDATE.
+        remediation: Constrain both `USING` and `WITH CHECK` to owner identity and test allowed + denied roles (`alice` vs `bob`).
+
+  - skill_id: backend.transactions.isolation
+    version: 1
+    title: Transactions and Isolation Levels
+    description: Understand Read Committed vs Repeatable Read snapshots, row locks, and serialization retry loops.
+    is_practical: true
+    objectives: [conceptual, debugging]
+    prerequisites: [backend.sql.joins_indexes]
+    sources:
+      - https://www.postgresql.org/docs/16/transaction-iso.html
+    misconceptions:
+      - id: read-committed-is-serializable
+        summary: Assuming two SELECTs inside `READ COMMITTED` always observe the same row snapshot.
+        remediation: Use `REPEATABLE READ` (with 40001 retry) or explicit `SELECT ... FOR UPDATE` when consistency across statements matters.
+
+  - skill_id: backend.realtime.subscriptions
+    version: 1
+    title: Realtime Change Streams and Authorization
+    description: Reason about RLS-filtered Postgres change streams, reconnection ordering, and private channel authorization.
+    is_practical: false
+    objectives: [conceptual, transfer]
+    prerequisites: [backend.rls.owner_policy]
+    sources:
+      - https://supabase.com/docs/guides/realtime/postgres-changes
+    misconceptions:
+      - id: realtime-bypasses-auth
+        summary: Assuming websocket subscription filters enforce authorization without server-side RLS policies.
+        remediation: Enforce RLS on underlying tables and verify authorization on private broadcast channels.
+
+exercises:
+  - exercise_id: backend-diag-sql-join
+    version: 1
+    skill_id: backend.sql.joins_indexes
+    skill_version: 1
+    kind: diagnostic
+    difficulty: 2
+    expected_minutes: 6
+    runner: manual
+    verification_kind: rubric_only
+    simulation_label: null
+    prompt: |
+      Given `users(id, email)` and `tasks(id, owner_id, done, created_at)`:
+      1) Why does `LEFT JOIN tasks ON tasks.owner_id = users.id WHERE tasks.done = false` drop users with zero tasks?
+      2) What composite index best accelerates `SELECT * FROM tasks WHERE owner_id = $1 ORDER BY created_at`?
+    prompt_vi: |
+      Cho hai bảng `users(id, email)` và `tasks(id, owner_id, done, created_at)`:
+      1) Vì sao `LEFT JOIN tasks ON tasks.owner_id = users.id WHERE tasks.done = false` làm mất các user chưa có task nào?
+      2) Composite index nào tối ưu nhất cho truy vấn `SELECT * FROM tasks WHERE owner_id = $1 ORDER BY created_at`?
+    starter_code: ""
+    file_allowlist: ["response.md"]
+    entry_command_template: null
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+    hints:
+      H1: Look at what value `tasks.done` has for an unmatched `LEFT JOIN` row.
+      H2: "`NULL = false` evaluates to UNKNOWN (falsy in WHERE). Compare moving that predicate into `ON`."
+      H3: Equality column comes first (`owner_id`), range/order column second (`created_at`).
+      H4: See solutions/sql_join_diag.md.
+    rubric:
+      version: "1"
+      criteria:
+        - id: where-vs-on
+          description: Explains why WHERE filters out NULL-padded LEFT JOIN rows and how moving the predicate to ON fixes it.
+          mandatory: true
+        - id: composite-index-order
+          description: Specifies `(owner_id, created_at)` index column order.
+          mandatory: true
+    public_tests: []
+    protected_tests: []
+    solution_ref: solutions/sql_join_diag.md
+    negative_solution_ref: solutions/sql_join_diag_bad.md
+
+  - exercise_id: backend-impl-rls-tasks
+    version: 1
+    skill_id: backend.rls.owner_policy
+    skill_version: 1
+    kind: implementation
+    difficulty: 3
+    expected_minutes: 20
+    runner: postgres-rls
+    verification_kind: verified_execution
+    simulation_label: null
+    prompt: |
+      In local PostgreSQL 16 (`tasks(id INTEGER, owner_id TEXT, title TEXT)`), enable Row-Level Security and write
+      owner-only policies for SELECT, INSERT, UPDATE, and DELETE matching `owner_id` against the active caller
+      (`COALESCE(NULLIF(current_setting('app.current_user', true), ''), current_user)`).
+      Both `alice` (owner) and `bob` (non-owner) roles are tested: `alice` must read/write her tasks and `bob`
+      must see 0 rows and be denied inserts/updates/deletes for `owner_id = 'alice'`.
+    prompt_vi: |
+      Trên PostgreSQL 16 local (`tasks(id INTEGER, owner_id TEXT, title TEXT)`), hãy bật Row-Level Security và viết
+      các policy chỉ cho phép chủ sở hữu (`owner_id`) thực hiện SELECT, INSERT, UPDATE, DELETE dựa trên
+      `COALESCE(NULLIF(current_setting('app.current_user', true), ''), current_user)`.
+      Bài test sẽ kiểm tra với hai user `alice` và `bob`: `alice` truy cập được task của mình, còn `bob` phải bị từ chối.
+    starter_code: |
+      ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+
+      -- Write SELECT, INSERT, UPDATE, and DELETE policies enforcing owner_id isolation.
+    file_allowlist: ["policy.sql"]
+    entry_command_template: postgres_rls
+    limits:
+      wall_seconds: 60
+      memory_mib: 512
+      pids_limit: 64
+      max_output_kib: 64
+    hints:
+      H1: Remember `ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;` alone blocks all non-owners until policies exist.
+      H2: INSERT requires `WITH CHECK (...)`; UPDATE needs both `USING (...)` and `WITH CHECK (...)`.
+      H3: Compare `owner_id` to `COALESCE(NULLIF(current_setting('app.current_user', true), ''), current_user)`.
+      H4: See solutions/tasks_rls.sql.
+    rubric:
+      version: "1"
+      criteria:
+        - id: enable-rls
+          description: Enables Row-Level Security on `tasks`.
+          mandatory: true
+        - id: owner-allowed-nonowner-denied
+          description: Allows `alice` to read/mutate her own rows while denying `bob` cross-user read, insert, update, and delete.
+          mandatory: true
+    public_tests:
+      - name: alice_reads_own_tasks
+        input_json: '{"actor":"alice","operation":"select","target_owner":"alice"}'
+        expected_json: '{"allowed":true,"row_count":1}'
+      - name: bob_cannot_read_alice_tasks
+        input_json: '{"actor":"bob","operation":"select","target_owner":"alice"}'
+        expected_json: '{"allowed":true,"row_count":0}'
+    protected_tests:
+      - name: bob_denied_insert_as_alice
+        input_json: '{"actor":"bob","operation":"insert","target_owner":"alice"}'
+        expected_json: '{"allowed":false,"error":"insufficient_privilege_or_rls"}'
+      - name: bob_denied_update_alice_task
+        input_json: '{"actor":"bob","operation":"update","target_owner":"alice"}'
+        expected_json: '{"allowed":true,"affected_rows":0}'
+      - name: bob_denied_delete_alice_task
+        input_json: '{"actor":"bob","operation":"delete","target_owner":"alice"}'
+        expected_json: '{"allowed":true,"affected_rows":0}'
+    solution_ref: solutions/tasks_rls.sql
+    negative_solution_ref: solutions/tasks_rls_bad.sql
+
+  - exercise_id: backend-debug-jwt-rls
+    version: 1
+    skill_id: backend.auth.jwt_claims
+    skill_version: 1
+    kind: debugging
+    difficulty: 2
+    expected_minutes: 12
+    runner: python
+    verification_kind: verified_execution
+    simulation_label: null
+    prompt: |
+      Fix `authorize_token(payload)` so it rejects tokens whose `header.alg != "HS256"`, rejects missing/blank `sub`,
+      and rejects expired tokens (`exp <= now_epoch` or `bool`/non-int `exp`), returning
+      `{"authorized":bool,"reason":str,"sub":str|None}`.
+    prompt_vi: |
+      Sửa `authorize_token(payload)` để từ chối token có `header.alg != "HS256"`, thiếu/rỗng `sub`,
+      hoặc hết hạn (`exp <= now_epoch` hay `exp` không phải int hợp lệ), trả về
+      `{"authorized":bool,"reason":str,"sub":str|None}`.
+    starter_code: |
+      import json, sys
+
+      def authorize_token(payload: dict) -> dict:
+          claims = payload.get("claims") or {}
+          return {"authorized": bool(claims.get("sub")), "reason": "ok", "sub": claims.get("sub")}
+
+      if __name__ == "__main__":
+          data = json.loads(sys.stdin.read())
+          print(json.dumps(authorize_token(data), sort_keys=True, separators=(",", ":")))
+    file_allowlist: ["solution.py"]
+    entry_command_template: python_blackbox
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+      pids_limit: 64
+      max_output_kib: 64
+    hints:
+      H1: 'Never accept `alg: "none"`; check `header.get("alg") == "HS256"` first.'
+      H2: "Guard `exp` against `bool`, `None`, and `exp <= now_epoch`."
+      H3: "Return distinct reasons: `unsupported_alg`, `missing_sub`, `expired_token`, `ok`."
+      H4: See solutions/jwt_guard.py.
+    rubric:
+      version: "1"
+      criteria:
+        - id: rejects-alg-none
+          description: Rejects tokens with `alg != HS256` including `alg=none`.
+          mandatory: true
+        - id: rejects-expired-or-empty-sub
+          description: Rejects expired `exp` and blank `sub` claims.
+          mandatory: true
+    public_tests:
+      - name: valid_hs256_token
+        input_json: '{"header":{"alg":"HS256"},"claims":{"sub":"alice","exp":2000},"now_epoch":1500}'
+        expected_json: '{"authorized":true,"reason":"ok","sub":"alice"}'
+    protected_tests:
+      - name: alg_none_rejected
+        input_json: '{"header":{"alg":"none"},"claims":{"sub":"alice","exp":2000},"now_epoch":1500}'
+        expected_json: '{"authorized":false,"reason":"unsupported_alg","sub":null}'
+      - name: expired_token_rejected
+        input_json: '{"header":{"alg":"HS256"},"claims":{"sub":"alice","exp":1500},"now_epoch":1500}'
+        expected_json: '{"authorized":false,"reason":"expired_token","sub":null}'
+    solution_ref: solutions/jwt_guard.py
+    negative_solution_ref: solutions/jwt_guard_bad.py
+
+  - exercise_id: backend-transfer-migration-tx
+    version: 1
+    skill_id: backend.migrations.safety
+    skill_version: 1
+    kind: transfer
+    difficulty: 3
+    expected_minutes: 10
+    runner: manual
+    verification_kind: rubric_only
+    simulation_label: null
+    prompt: |
+      Your live service must rename `users.name` to `users.display_name` and enforce `NOT NULL` on a 40M-row table
+      while old and new application containers run side by side during rollout. Outline a safe multi-step migration.
+    prompt_vi: |
+      Hệ thống đang chạy cần đổi `users.name` thành `users.display_name` và thêm `NOT NULL` trên bảng 40 triệu dòng
+      trong khi container cũ và mới chạy song song khi rollout. Hãy trình bày kế hoạch migration an toàn nhiều bước.
+    starter_code: ""
+    file_allowlist: ["response.md"]
+    entry_command_template: null
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+    hints:
+      H1: Why does `ALTER TABLE ... RENAME COLUMN` break running old containers?
+      H2: Add `display_name` nullable first, dual-write, backfill in batches, then add `NOT VALID` check constraint.
+      H3: Validate constraint non-blockingly (`VALIDATE CONSTRAINT`) before dropping `name` in a later deploy.
+      H4: See solutions/migration_transfer.md.
+    rubric:
+      version: "1"
+      criteria:
+        - id: expand-contract-sequence
+          description: Sequences additive column -> dual-write/backfill -> constraint validation -> deferred drop.
+          mandatory: true
+        - id: avoids-blocking-table-lock
+          description: Avoids blocking ACCESS EXCLUSIVE table scans during peak traffic.
+          mandatory: true
+    public_tests: []
+    protected_tests: []
+    solution_ref: solutions/migration_transfer.md
+    negative_solution_ref: solutions/migration_transfer_bad.md
+
+  - exercise_id: backend-recall-transactions
+    version: 1
+    skill_id: backend.transactions.isolation
+    skill_version: 1
+    kind: recall
+    difficulty: 2
+    expected_minutes: 5
+    runner: manual
+    verification_kind: rubric_only
+    simulation_label: null
+    prompt: |
+      Contrast PostgreSQL `READ COMMITTED` and `REPEATABLE READ` snapshot behavior and state what the caller
+      must handle on write-write conflict under `REPEATABLE READ`.
+    prompt_vi: |
+      So sánh cơ chế snapshot của `READ COMMITTED` và `REPEATABLE READ` trong PostgreSQL, và nêu ứng dụng cần xử lý gì
+      khi gặp xung đột ghi đồng thời ở mức `REPEATABLE READ`.
+    starter_code: ""
+    file_allowlist: ["response.md"]
+    entry_command_template: null
+    limits:
+      wall_seconds: 30
+      memory_mib: 256
+    hints:
+      H1: Compare per-statement vs per-transaction snapshot freeze.
+      H2: Mention SQLSTATE `40001` (`serialization_failure`) and idempotent retry.
+      H3: "`READ COMMITTED` can see newly committed rows between two SELECTs; `REPEATABLE READ` aborts conflicting updates."
+      H4: See solutions/tx_recall.md.
+    rubric:
+      version: "1"
+      criteria:
+        - id: snapshot-granularity
+          description: Distinguishes per-statement snapshot (Read Committed) from transaction-start snapshot (Repeatable Read).
+          mandatory: true
+        - id: serialization-retry
+          description: Notes serialization error 40001 and caller retry requirement.
+          mandatory: true
+    public_tests: []
+    protected_tests: []
+    solution_ref: solutions/tx_recall.md
+    negative_solution_ref: solutions/tx_recall_bad.md

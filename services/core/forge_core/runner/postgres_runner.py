@@ -1,0 +1,666 @@
+"""Ephemeral Postgres 16 Row-Level Security (RLS) lab runner (SPEC Section 12, A23)."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import yaml
+
+from forge_core.config import RunnerConfig
+from forge_core.domain.models import Run, RunOutcome, VerificationKind
+from forge_core.errors import SecurityError, ValidationError
+from forge_core.learning.graph import CurriculumExercise
+from forge_core.runner.isolation import require_isolation
+
+_DEFAULT_SCHEMA_SQL = """
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'alice') THEN
+        CREATE ROLE alice LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bob') THEN
+        CREATE ROLE bob LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    owner_name TEXT NOT NULL,
+    body TEXT NOT NULL
+);
+
+INSERT INTO notes (id, owner_name, body) VALUES
+    (1, 'alice', 'alice-secret-1'),
+    (2, 'bob', 'bob-secret-1')
+ON CONFLICT (id) DO NOTHING;
+
+GRANT USAGE ON SCHEMA public TO alice, bob;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE notes TO alice, bob;
+ALTER TABLE notes ENABLE ROW LEVEL SECURITY;
+"""
+
+_DEFAULT_CHECKS: list[dict[str, Any]] = [
+    {
+        "id": "alice-owner-read",
+        "role": "alice",
+        "sql": "SELECT id, owner_name, body FROM notes ORDER BY id",
+        "expected_json": [{"id": 1, "owner_name": "alice", "body": "alice-secret-1"}],
+    },
+    {
+        "id": "alice-cross-user-denied",
+        "role": "alice",
+        "sql": "SELECT id FROM notes WHERE owner_name = 'bob' ORDER BY id",
+        "expected_json": [],
+    },
+    {
+        "id": "bob-owner-read",
+        "role": "bob",
+        "sql": "SELECT id, owner_name, body FROM notes ORDER BY id",
+        "expected_json": [{"id": 2, "owner_name": "bob", "body": "bob-secret-1"}],
+    },
+    {
+        "id": "bob-cross-user-denied",
+        "role": "bob",
+        "sql": "SELECT id FROM notes WHERE owner_name = 'alice' ORDER BY id",
+        "expected_json": [],
+    },
+]
+
+_TASKS_SCHEMA_SQL = """
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'alice') THEN
+        CREATE ROLE alice LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bob') THEN
+        CREATE ROLE bob LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    title TEXT NOT NULL
+);
+
+INSERT INTO tasks (id, owner_id, title) VALUES
+    (1, 'alice', 'alice-task-1'),
+    (2, 'bob', 'bob-task-1')
+ON CONFLICT (id) DO NOTHING;
+
+GRANT USAGE ON SCHEMA public TO alice, bob;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tasks TO alice, bob;
+ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+"""
+
+_SAFE_ROLE_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+
+
+def _truncate_bytes(text: str, max_bytes: int) -> str:
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _sanitize_container_name(prefix: str, attempt_id: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_.-]", "-", attempt_id)[:28].strip("-.") or "run"
+    return f"{prefix}-{cleaned}-{uuid.uuid4().hex[:8]}"
+
+
+def _is_infra_docker_error(returncode: int, stderr: str) -> bool:
+    if returncode in (125, 126, 127):
+        return True
+    lower = stderr.lower()
+    return (
+        "cannot connect to the docker daemon" in lower
+        or "error response from daemon" in lower
+        or "is the docker daemon running" in lower
+    )
+
+
+def _resolve_pack_file(pack_dir: Path, rel_path: str) -> Path:
+    if not rel_path or "\\" in rel_path or rel_path.startswith("/") or ".." in PurePosixPath(rel_path).parts:
+        raise SecurityError(f"Unsafe pack test path: {rel_path!r}")
+    root = pack_dir.resolve()
+    candidate = pack_dir / PurePosixPath(rel_path)
+    # Walk each segment to block symlink escape before reading.
+    cur = pack_dir
+    for part in PurePosixPath(rel_path).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise SecurityError(f"Symlink path not permitted in pack test: {rel_path!r}")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise SecurityError(f"Test path escapes pack directory: {rel_path!r}")
+    if not resolved.is_file():
+        raise ValidationError(f"Missing referenced test file: {rel_path!r}")
+    return resolved
+
+
+def _maybe_parse_json(val: Any) -> Any:
+    if isinstance(val, str) and val.lstrip().startswith(("{", "[")):
+        try:
+            return json.loads(val)
+        except json.JSONDecodeError:
+            return val
+    return val
+
+
+def _translate_actor_case(item: Mapping[str, Any], idx: int) -> dict[str, Any] | None:
+    inp = _maybe_parse_json(item.get("input_json"))
+    exp = _maybe_parse_json(item.get("expected_json"))
+    if not isinstance(inp, Mapping) or "actor" not in inp or "operation" not in inp:
+        return None
+    actor = str(inp["actor"])
+    op = str(inp["operation"]).lower()
+    target_owner = str(inp.get("target_owner", actor))
+    if not _SAFE_ROLE_RE.match(actor) or not _SAFE_ROLE_RE.match(target_owner):
+        raise ValidationError(f"Invalid actor/target_owner identifier in RLS test case {idx}.")
+    name = str(item.get("name") or item.get("id") or f"rls-{idx}")
+    exp_map = exp if isinstance(exp, Mapping) else {}
+    allowed = bool(exp_map.get("allowed", True))
+
+    if op == "select":
+        return {
+            "id": name,
+            "role": actor,
+            "sql": f"SELECT COUNT(*)::int AS cnt FROM tasks WHERE owner_id = '{target_owner}'",
+            "expected_json": [{"cnt": int(exp_map.get("row_count", 0))}],
+        }
+    if op == "insert":
+        sql = f"INSERT INTO tasks (id, owner_id, title) VALUES ({900 + idx}, '{target_owner}', 'probe')"
+        return {"id": name, "role": actor, "sql": sql, "expect_error": not allowed, "raw_dml": True}
+    if op == "update":
+        if not allowed:
+            return {
+                "id": name,
+                "role": actor,
+                "sql": f"UPDATE tasks SET title = 'mutated' WHERE owner_id = '{target_owner}'",
+                "expect_error": True,
+                "raw_dml": True,
+            }
+        return {
+            "id": name,
+            "role": actor,
+            "sql": (
+                f"WITH u AS (UPDATE tasks SET title = 'mutated' WHERE owner_id = '{target_owner}' RETURNING 1) "
+                "SELECT json_build_array(json_build_object('cnt', COUNT(*)::int))::text FROM u"
+            ),
+            "top_level_json": True,
+            "expected_json": [{"cnt": int(exp_map.get("affected_rows", 0))}],
+        }
+    if op == "delete":
+        if not allowed:
+            return {
+                "id": name,
+                "role": actor,
+                "sql": f"DELETE FROM tasks WHERE owner_id = '{target_owner}'",
+                "expect_error": True,
+                "raw_dml": True,
+            }
+        return {
+            "id": name,
+            "role": actor,
+            "sql": (
+                f"WITH d AS (DELETE FROM tasks WHERE owner_id = '{target_owner}' RETURNING 1) "
+                "SELECT json_build_array(json_build_object('cnt', COUNT(*)::int))::text FROM d"
+            ),
+            "top_level_json": True,
+            "expected_json": [{"cnt": int(exp_map.get("affected_rows", 0))}],
+        }
+    raise ValidationError(f"Unsupported RLS test operation {op!r}.")
+
+
+def load_rls_spec(exercise: CurriculumExercise, pack_dir: Path | None) -> tuple[str, list[dict[str, Any]]]:
+    """Extract schema SQL and ordered RLS verification checks from exercise test specs."""
+    schema_parts: list[str] = []
+    checks: list[dict[str, Any]] = []
+    uses_tasks_schema = False
+
+    def _consume_dict(item: Mapping[str, Any]) -> None:
+        nonlocal uses_tasks_schema
+        if item.get("schema_sql"):
+            schema_parts.append(str(item["schema_sql"]))
+        if isinstance(item.get("checks"), list):
+            for idx, chk in enumerate(item["checks"]):
+                if isinstance(chk, Mapping):
+                    checks.append(dict(chk))
+                else:
+                    raise ValidationError(f"Invalid RLS check entry at index {idx}.")
+        elif "role" in item and "sql" in item:
+            checks.append(dict(item))
+        else:
+            translated = _translate_actor_case(item, len(checks))
+            if translated is not None:
+                uses_tasks_schema = True
+                checks.append(translated)
+
+    for entry in [*exercise.public_tests, *exercise.protected_tests]:
+        if isinstance(entry, dict):
+            _consume_dict(entry)
+        elif isinstance(entry, str):
+            if pack_dir is None:
+                raise ValidationError(
+                    f"Exercise '{exercise.exercise_version_id}' references test file '{entry}' without pack_dir."
+                )
+            file_path = _resolve_pack_file(pack_dir, entry)
+            raw_text = file_path.read_text(encoding="utf-8")
+            if file_path.suffix == ".sql":
+                schema_parts.append(raw_text)
+            elif file_path.suffix == ".json":
+                parsed = json.loads(raw_text)
+                if isinstance(parsed, dict):
+                    _consume_dict(parsed)
+                elif isinstance(parsed, list):
+                    for row in parsed:
+                        _consume_dict(row)
+            else:
+                parsed = yaml.safe_load(raw_text)
+                if isinstance(parsed, dict):
+                    _consume_dict(parsed)
+                elif isinstance(parsed, list):
+                    for row in parsed:
+                        _consume_dict(row)
+
+    if schema_parts:
+        schema_sql = "\n".join(schema_parts)
+    elif uses_tasks_schema:
+        schema_sql = _TASKS_SCHEMA_SQL
+    else:
+        schema_sql = _DEFAULT_SCHEMA_SQL
+    final_checks = checks if checks else list(_DEFAULT_CHECKS)
+    return schema_sql, final_checks
+
+
+def _json_equal(actual: Any, expected: Any) -> bool:
+    if isinstance(actual, bool) != isinstance(expected, bool):
+        return False
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        if actual.keys() != expected.keys():
+            return False
+        return all(_json_equal(actual[k], expected[k]) for k in expected)
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(_json_equal(a, b) for a, b in zip(actual, expected, strict=True))
+    return actual == expected
+
+
+class PostgresRLSRunner:
+    """Runs Postgres 16 RLS labs inside an ephemeral isolated container."""
+
+    @staticmethod
+    def _exec_psql(
+        container_name: str,
+        sql_text: str,
+        *,
+        timeout_seconds: float,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-i",
+                container_name,
+                "psql",
+                "-U",
+                "postgres",
+                "-d",
+                "forge_lab",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-X",
+                "-q",
+                "-A",
+                "-t",
+            ],
+            input=sql_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+
+    def run_rls_test(
+        self,
+        policy_sql: str,
+        *,
+        schema_sql: str | None = None,
+        checks: Sequence[Mapping[str, Any]] | None = None,
+        attempt_id: str = "rls-attempt",
+        exercise_version_id: str = "rls@1",
+        fixture_version: str = "rls-fixture-v1",
+        suite_version: str = "rls-suite-v1",
+        config: RunnerConfig | None = None,
+        cancel_event: threading.Event | None = None,
+        verification_kind: VerificationKind = VerificationKind.VERIFIED_EXECUTION,
+        simulation_label: str | None = None,
+        limits: Mapping[str, int] | None = None,
+    ) -> Run:
+        """Execute schema, learner RLS policy, and role-isolated owner/cross-user checks."""
+        cfg = config or RunnerConfig()
+        status = require_isolation(cfg, cfg.postgres_image)
+        image_digest = status.image_digests.get(cfg.postgres_image)
+        max_bytes = cfg.max_output_kib * 1024
+
+        limit_map = limits or {}
+        wall_seconds = max(5, min(int(limit_map.get("wall_seconds", cfg.wall_seconds)), cfg.wall_seconds))
+        memory_mib = max(128, min(int(limit_map.get("memory_mib", cfg.memory_mib)), cfg.memory_mib))
+        pids_limit = max(16, min(int(limit_map.get("pids_limit", cfg.pids_limit)), cfg.pids_limit))
+
+        effective_schema = schema_sql if schema_sql is not None else _DEFAULT_SCHEMA_SQL
+        effective_checks = list(checks) if checks is not None else list(_DEFAULT_CHECKS)
+
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        created_at = datetime.now(UTC).isoformat()
+        started = time.monotonic()
+
+        if cancel_event is not None and cancel_event.is_set():
+            return Run(
+                run_id=run_id,
+                attempt_id=attempt_id,
+                runner_identity=cfg.postgres_image,
+                image_digest=image_digest,
+                fixture_version=fixture_version,
+                suite_version=suite_version,
+                verification_kind=verification_kind,
+                simulation_label=simulation_label,
+                outcome=RunOutcome.CANCELLED,
+                exit_reason="Run cancelled before start.",
+                passed_tests=0,
+                total_tests=len(effective_checks),
+                stdout_excerpt="",
+                stderr_excerpt="",
+                elapsed_ms=0,
+                created_at=created_at,
+            )
+
+        container_name = _sanitize_container_name("forge-pg", attempt_id)
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+
+        def _finish(
+            outcome: RunOutcome,
+            exit_reason: str,
+            *,
+            passed_tests: int = 0,
+            total_tests: int = len(effective_checks),
+        ) -> Run:
+            elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
+            return Run(
+                run_id=run_id,
+                attempt_id=attempt_id,
+                runner_identity=cfg.postgres_image,
+                image_digest=image_digest,
+                fixture_version=fixture_version,
+                suite_version=suite_version,
+                verification_kind=verification_kind,
+                simulation_label=simulation_label,
+                outcome=outcome,
+                exit_reason=exit_reason,
+                passed_tests=passed_tests,
+                total_tests=total_tests,
+                stdout_excerpt=_truncate_bytes("\n".join(p for p in stdout_parts if p), max_bytes),
+                stderr_excerpt=_truncate_bytes("\n".join(p for p in stderr_parts if p), max_bytes),
+                elapsed_ms=elapsed_ms,
+                created_at=created_at,
+            )
+
+        try:
+            start_cmd = [
+                "docker",
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                container_name,
+                "--network=none",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--user",
+                "postgres",
+                "--memory",
+                f"{memory_mib}m",
+                "--memory-swap",
+                f"{memory_mib}m",
+                "--pids-limit",
+                str(pids_limit),
+                "--cpus",
+                "1.0",
+                "-e",
+                "POSTGRES_HOST_AUTH_METHOD=trust",
+                "-e",
+                "POSTGRES_DB=forge_lab",
+                cfg.postgres_image,
+            ]
+            try:
+                start_proc = subprocess.run(
+                    start_cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                stderr_parts.append(str(exc))
+                return _finish(RunOutcome.INFRA_ERROR, f"Failed to start Postgres container: {exc}")
+
+            if start_proc.returncode != 0:
+                stderr_parts.append(start_proc.stderr.strip())
+                return _finish(
+                    RunOutcome.INFRA_ERROR,
+                    f"Postgres container startup failed (exit {start_proc.returncode}).",
+                )
+
+            deadline = started + wall_seconds
+            ready_deadline = min(deadline, started + 25.0)
+            while time.monotonic() < ready_deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    return _finish(RunOutcome.CANCELLED, "Run cancelled while waiting for Postgres.")
+                # Check TCP 127.0.0.1:5432 so we never race against docker-entrypoint's temporary initdb Unix socket.
+                ready_proc = subprocess.run(
+                    [
+                        "docker",
+                        "exec",
+                        container_name,
+                        "pg_isready",
+                        "-h",
+                        "127.0.0.1",
+                        "-p",
+                        "5432",
+                        "-U",
+                        "postgres",
+                        "-d",
+                        "forge_lab",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if ready_proc.returncode == 0:
+                    ping_proc = self._exec_psql(container_name, "SELECT 1;", timeout_seconds=3)
+                    if ping_proc.returncode == 0:
+                        break
+                elif _is_infra_docker_error(ready_proc.returncode, ready_proc.stderr):
+                    stderr_parts.append(ready_proc.stderr.strip())
+                    return _finish(RunOutcome.INFRA_ERROR, "Postgres container stopped before becoming ready.")
+                time.sleep(0.2)
+            else:
+                return _finish(RunOutcome.INFRA_ERROR, "Timed out waiting for Postgres pg_isready.")
+
+            if not policy_sql.strip():
+                return _finish(RunOutcome.RUNTIME_ERROR, "Submitted SQL policy is empty.")
+
+            # 1. Load schema & non-owner roles (protected setup).
+            rem = max(1.0, deadline - time.monotonic())
+            schema_proc = self._exec_psql(container_name, effective_schema, timeout_seconds=rem)
+            if schema_proc.returncode != 0:
+                stderr_parts.append(schema_proc.stderr.strip())
+                if _is_infra_docker_error(schema_proc.returncode, schema_proc.stderr):
+                    return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during schema setup.")
+                return _finish(RunOutcome.INFRA_ERROR, f"Schema setup SQL failed: {schema_proc.stderr.strip()}")
+
+            # 2. Apply learner SQL policy.
+            rem = max(1.0, deadline - time.monotonic())
+            try:
+                policy_proc = self._exec_psql(container_name, policy_sql, timeout_seconds=rem)
+            except subprocess.TimeoutExpired:
+                return _finish(RunOutcome.TIMEOUT, f"Learner SQL exceeded wall-clock limit ({wall_seconds}s).")
+
+            if policy_proc.stdout.strip():
+                stdout_parts.append(policy_proc.stdout.strip())
+            if policy_proc.returncode != 0:
+                err_text = policy_proc.stderr.strip()
+                stderr_parts.append(err_text)
+                if _is_infra_docker_error(policy_proc.returncode, err_text):
+                    return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during learner SQL execution.")
+                if "syntax error" in err_text.lower():
+                    return _finish(RunOutcome.COMPILE_ERROR, f"SQL syntax error: {err_text}")
+                return _finish(RunOutcome.RUNTIME_ERROR, f"SQL execution error: {err_text}")
+
+            # 3. Verify RLS remains enabled on all public tables where schema configured it.
+            rls_check = self._exec_psql(
+                container_name,
+                (
+                    "SELECT COUNT(*) FROM pg_class c "
+                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    "WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity;"
+                ),
+                timeout_seconds=max(1.0, deadline - time.monotonic()),
+            )
+            if rls_check.returncode == 0 and rls_check.stdout.strip() not in ("", "0"):
+                stderr_parts.append("Row-level security is disabled on a public table.")
+                return _finish(
+                    RunOutcome.FAILED_ASSERTIONS,
+                    "Row-level security was disabled on a protected table.",
+                    passed_tests=0,
+                )
+
+            # 4. Run protected role-scoped verification checks.
+            passed_count = 0
+            for idx, check in enumerate(effective_checks):
+                if cancel_event is not None and cancel_event.is_set():
+                    return _finish(RunOutcome.CANCELLED, "Run cancelled during RLS verification.", passed_tests=passed_count)
+                if time.monotonic() >= deadline:
+                    return _finish(
+                        RunOutcome.TIMEOUT,
+                        f"Exceeded wall-clock limit ({wall_seconds}s).",
+                        passed_tests=passed_count,
+                    )
+
+                role = str(check["role"])
+                if not _SAFE_ROLE_RE.match(role):
+                    return _finish(RunOutcome.INFRA_ERROR, f"Invalid Postgres test role name: {role!r}")
+
+                query_sql = str(check["sql"]).strip().rstrip(";")
+                expect_error = bool(check.get("expect_error", False))
+                expected = check.get("expected_json", check.get("expected_rows"))
+
+                if expect_error:
+                    wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
+                elif check.get("top_level_json"):
+                    wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
+                else:
+                    wrapped = (
+                        f"BEGIN;\nSET LOCAL ROLE {role};\n"
+                        f"SELECT COALESCE(json_agg(row_to_json(_q)), '[]'::json)::text FROM ({query_sql}) _q;\n"
+                        "ROLLBACK;"
+                    )
+
+                try:
+                    chk_proc = self._exec_psql(
+                        container_name,
+                        wrapped,
+                        timeout_seconds=max(1.0, deadline - time.monotonic()),
+                    )
+                except subprocess.TimeoutExpired:
+                    return _finish(
+                        RunOutcome.TIMEOUT,
+                        f"Check '{check.get('id', idx)}' exceeded wall-clock limit.",
+                        passed_tests=passed_count,
+                    )
+
+                if expect_error:
+                    if chk_proc.returncode != 0:
+                        passed_count += 1
+                    else:
+                        stderr_parts.append(f"Check '{check.get('id', idx)}' expected permission/RLS denial, but succeeded.")
+                else:
+                    if chk_proc.returncode != 0:
+                        stderr_parts.append(f"Check '{check.get('id', idx)}' failed: {chk_proc.stderr.strip()}")
+                        continue
+                    lines = [line.strip() for line in chk_proc.stdout.splitlines() if line.strip()]
+                    if not lines:
+                        stderr_parts.append(f"Check '{check.get('id', idx)}' produced no JSON output.")
+                        continue
+                    try:
+                        actual_rows = json.loads(lines[-1])
+                    except json.JSONDecodeError as exc:
+                        stderr_parts.append(f"Check '{check.get('id', idx)}' invalid JSON output: {exc}")
+                        continue
+                    if _json_equal(actual_rows, expected):
+                        passed_count += 1
+                    else:
+                        stderr_parts.append(
+                            f"Check '{check.get('id', idx)}' mismatch: expected {expected!r}, got {actual_rows!r}."
+                        )
+
+            total = len(effective_checks)
+            if passed_count == total:
+                return _finish(
+                    RunOutcome.PASSED,
+                    f"All {total} Postgres RLS checks passed.",
+                    passed_tests=passed_count,
+                    total_tests=total,
+                )
+            return _finish(
+                RunOutcome.FAILED_ASSERTIONS,
+                f"Passed {passed_count}/{total} Postgres RLS checks.",
+                passed_tests=passed_count,
+                total_tests=total,
+            )
+        finally:
+            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
+
+    def run(
+        self,
+        workspace: Any,
+        exercise: CurriculumExercise,
+        *,
+        attempt_id: str,
+        config: RunnerConfig | None = None,
+        cancel_event: threading.Event | None = None,
+        pack_dir: Path | None = None,
+        cleanup_workspace: bool = True,
+    ) -> Run:
+        """Run a prepared SQL submission against PostgresRLSRunner."""
+        try:
+            entry_path = Path(workspace.workspace_dir) / PurePosixPath(workspace.entry_file)
+            policy_sql = entry_path.read_text(encoding="utf-8")
+            schema_sql, checks = load_rls_spec(exercise, pack_dir)
+            return self.run_rls_test(
+                policy_sql,
+                schema_sql=schema_sql,
+                checks=checks,
+                attempt_id=attempt_id,
+                exercise_version_id=exercise.exercise_version_id,
+                fixture_version=exercise.fixture_hash,
+                suite_version=exercise.test_hash,
+                config=config,
+                cancel_event=cancel_event,
+                verification_kind=exercise.verification_kind,
+                simulation_label=exercise.simulation_label,
+                limits=exercise.limits,
+            )
+        finally:
+            if cleanup_workspace and hasattr(workspace, "cleanup"):
+                workspace.cleanup()

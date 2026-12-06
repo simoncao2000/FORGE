@@ -1,0 +1,15 @@
+FROM rust:1-slim
+
+ENV HOME=/tmp \
+    TMPDIR=/tmp \
+    CARGO_HOME=/tmp/cargo
+
+RUN groupadd --gid 10001 forge \
+    && useradd --uid 10001 --gid 10001 --home-dir /home/forge --create-home --shell /bin/sh forge \
+    && mkdir -p /workspace /controller /run_out /build \
+    && chown -R 10001:10001 /workspace /build
+
+WORKDIR /workspace
+USER 10001:10001
+
+RUN rustc --version && cargo --version

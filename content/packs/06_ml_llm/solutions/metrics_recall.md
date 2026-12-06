@@ -1,0 +1,1 @@
+`log_loss` penalizes confident wrong probability predictions severely using `-(y*log(p) + (1-y)*log(1-p))`, while `brier_score` measures mean squared error `(p - y)^2` in `[0, 1]` without exploding to infinity at boundary errors. Both evaluate probability calibration, unlike thresholded accuracy at `p >= 0.5`.

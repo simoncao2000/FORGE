@@ -15,7 +15,9 @@ import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
 
 from forge_core.config import (
     ForgeConfig,
@@ -89,7 +91,7 @@ from forge_core.runner.postgres_runner import PostgresRLSRunner
 from forge_core.runner.quarantine import validate_exercise_quarantine
 from forge_core.storage.db import Database
 from forge_core.storage.evidence_store import EvidenceStore, ReplayReducer
-from forge_core.storage.repositories import ForgeRepository, _upsert
+from forge_core.storage.repositories import ForgeRepository, _record, _upsert
 
 DEFAULT_LEARNER_ID = "learner-default"
 
@@ -137,8 +139,53 @@ _TEMPLATE_VERIFICATION_KIND: dict[str, VerificationKind] = {
 _SUBMITTED_STATES = (AttemptState.GRADED, AttemptState.EVALUATION_FAILED)
 
 
+M = TypeVar("M", bound=BaseModel)
+
+
+_EXECUTABLE_KINDS = frozenset({ExerciseKind.IMPLEMENTATION, ExerciseKind.DEBUGGING, ExerciseKind.CODE_COMPLETION})
+
+
+def _is_downgraded_legacy(exercise: models.ExerciseVersion) -> bool:
+    """Legacy executable exercises that migration 005 downgraded to manual (ADR 004): never recommended."""
+    return (
+        exercise.origin == ContentOrigin.LEGACY_PACK
+        and exercise.runner == "manual"
+        and not exercise.file_allowlist
+        and exercise.kind in _EXECUTABLE_KINDS
+    )
+
+
+def _schedulable_exercises(exercises: Mapping[str, models.ExerciseVersion]) -> dict[str, models.ExerciseVersion]:
+    """Exercises the scheduler may recommend; downgraded ones stay resolvable for open attempts."""
+    return {evid: ex for evid, ex in exercises.items() if not _is_downgraded_legacy(ex)}
+
+
+def _normalize_text(text: str) -> str:
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).rstrip("\n")
+
+
+def _equals_starter(files: Mapping[str, str], starter: Mapping[str, str]) -> bool:
+    """True when every submitted file equals its starter, ignoring line endings and trailing whitespace."""
+    return bool(files) and all(
+        path in starter and _normalize_text(content) == _normalize_text(starter[path])
+        for path, content in files.items()
+    )
+
+
+def _cleanup_workspace(ws: object) -> None:
+    cleanup = getattr(ws, "cleanup", None)
+    if callable(cleanup):
+        cleanup()
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _conn_get(conn: sqlite3.Connection, model: type[M], table: str, key: str, value: str) -> M | None:
+    """Read one record on the caller's transaction connection (never opens a second connection)."""
+    row = conn.execute(f"SELECT * FROM {table} WHERE {key} = ?", (value,)).fetchone()  # noqa: S608 fixed identifiers
+    return _record(model, row) if row is not None else None
 
 
 def validate_agent_client(agent_client: str | None) -> str | None:
@@ -536,7 +583,7 @@ class ForgeService:
             curriculum.skills,
             mastery_views,
             reviews,
-            curriculum.exercises,
+            _schedulable_exercises(curriculum.exercises),
             project_skills=project_weights,
             misconceptions=misconceptions,
             skill_versions=curriculum.skill_versions,
@@ -1171,15 +1218,15 @@ class ForgeService:
         agent_client = _require_agent_client(agent_client)
         learner = self.ensure_learner()
         with self.db.transaction() as conn:
-            skill = self.repo.get(models.Skill, skill_id)
+            skill = _conn_get(conn, models.Skill, "skills", "skill_id", skill_id)
             if skill is None:
                 raise NotFoundError(f"Unknown skill '{skill_id}'.")
-            prereq = self.repo.get(models.Skill, prerequisite_id)
-            if prereq is None:
+            if _conn_get(conn, models.Skill, "skills", "skill_id", prerequisite_id) is None:
                 raise NotFoundError(f"Unknown prerequisite skill '{prerequisite_id}'.")
 
             existing_edges = [
-                (e.skill_id, e.prerequisite_id) for e in self.repo.list(models.SkillPrerequisite)
+                (r["skill_id"], r["prerequisite_id"])
+                for r in conn.execute("SELECT skill_id, prerequisite_id FROM skill_prerequisites")
             ]
             if (skill_id, prerequisite_id) in existing_edges:
                 current_prereqs = sorted(p for s, p in existing_edges if s == skill_id)
@@ -1191,11 +1238,13 @@ class ForgeService:
                     "prerequisite_ids": current_prereqs,
                 }
 
-            all_skill_ids = {s.skill_id for s in self.repo.list(models.Skill)}
+            all_skill_ids = {r["skill_id"] for r in conn.execute("SELECT skill_id FROM skills")}
             validate_prerequisite_edge(all_skill_ids, existing_edges, skill_id, prerequisite_id)
 
             now_iso = _now_iso()
-            current_sv = self.repo.get(models.SkillVersion, f"{skill_id}@{skill.current_version}")
+            current_sv = _conn_get(
+                conn, models.SkillVersion, "skill_versions", "skill_version_id", f"{skill_id}@{skill.current_version}"
+            )
             updated_prereqs = sorted({*(p for s, p in existing_edges if s == skill_id), prerequisite_id})
             next_version = skill.current_version + 1
             updated_skill = skill.model_copy(
@@ -1259,52 +1308,52 @@ class ForgeService:
     ) -> dict[str, Any]:
         """Remove a directed prerequisite edge cleanly and bump the skill version."""
         agent_client = _require_agent_client(agent_client)
-        skill = self.repo.get(models.Skill, skill_id)
-        if skill is None:
-            raise NotFoundError(f"Unknown skill '{skill_id}'.")
-        if self.repo.get(models.Skill, prerequisite_id) is None:
-            raise NotFoundError(f"Unknown prerequisite skill '{prerequisite_id}'.")
-
-        existing = self.repo.get(models.SkillPrerequisite, skill_id, prerequisite_id)
-        current_prereqs = sorted(
-            e.prerequisite_id
-            for e in self.repo.list(models.SkillPrerequisite)
-            if e.skill_id == skill_id
-        )
-        if existing is None:
-            return {
-                "skill_id": skill_id,
-                "prerequisite_id": prerequisite_id,
-                "removed": False,
-                "skill_version": skill.current_version,
-                "prerequisite_ids": current_prereqs,
-            }
-
         learner = self.ensure_learner()
         now_iso = _now_iso()
-        updated_prereqs = [p for p in current_prereqs if p != prerequisite_id]
-        current_sv = self.repo.get(models.SkillVersion, f"{skill_id}@{skill.current_version}")
-        next_version = skill.current_version + 1
-        updated_skill = skill.model_copy(
-            update={"current_version": next_version, "author": agent_client, "updated_at": now_iso}
-        )
-        new_sv = models.SkillVersion(
-            skill_version_id=f"{skill_id}@{next_version}",
-            skill_id=skill_id,
-            version=next_version,
-            objectives=current_sv.objectives if current_sv else [ObjectiveKind.CONCEPTUAL],
-            prerequisite_ids=updated_prereqs,
-            sources=current_sv.sources if current_sv else [],
-            misconceptions=current_sv.misconceptions if current_sv else [],
-            content_hash=compute_content_hash(
-                {
-                    "skill_id": skill_id,
-                    "version": next_version,
-                    "prerequisite_ids": updated_prereqs,
-                }
-            ),
-        )
         with self.db.transaction() as conn:
+            skill = _conn_get(conn, models.Skill, "skills", "skill_id", skill_id)
+            if skill is None:
+                raise NotFoundError(f"Unknown skill '{skill_id}'.")
+            if _conn_get(conn, models.Skill, "skills", "skill_id", prerequisite_id) is None:
+                raise NotFoundError(f"Unknown prerequisite skill '{prerequisite_id}'.")
+
+            current_prereqs = sorted(
+                r["prerequisite_id"]
+                for r in conn.execute("SELECT prerequisite_id FROM skill_prerequisites WHERE skill_id = ?", (skill_id,))
+            )
+            if prerequisite_id not in current_prereqs:
+                return {
+                    "skill_id": skill_id,
+                    "prerequisite_id": prerequisite_id,
+                    "removed": False,
+                    "skill_version": skill.current_version,
+                    "prerequisite_ids": current_prereqs,
+                }
+
+            updated_prereqs = [p for p in current_prereqs if p != prerequisite_id]
+            current_sv = _conn_get(
+                conn, models.SkillVersion, "skill_versions", "skill_version_id", f"{skill_id}@{skill.current_version}"
+            )
+            next_version = skill.current_version + 1
+            updated_skill = skill.model_copy(
+                update={"current_version": next_version, "author": agent_client, "updated_at": now_iso}
+            )
+            new_sv = models.SkillVersion(
+                skill_version_id=f"{skill_id}@{next_version}",
+                skill_id=skill_id,
+                version=next_version,
+                objectives=current_sv.objectives if current_sv else [ObjectiveKind.CONCEPTUAL],
+                prerequisite_ids=updated_prereqs,
+                sources=current_sv.sources if current_sv else [],
+                misconceptions=current_sv.misconceptions if current_sv else [],
+                content_hash=compute_content_hash(
+                    {
+                        "skill_id": skill_id,
+                        "version": next_version,
+                        "prerequisite_ids": updated_prereqs,
+                    }
+                ),
+            )
             conn.execute(
                 "DELETE FROM skill_prerequisites WHERE skill_id = ? AND prerequisite_id = ?",
                 (skill_id, prerequisite_id),
@@ -1405,6 +1454,8 @@ class ForgeService:
         )
 
         if file_allowlist is not None:
+            if len(file_allowlist) > MAX_FILE_ALLOWLIST_ENTRIES:
+                raise ValidationError(f"file_allowlist accepts at most {MAX_FILE_ALLOWLIST_ENTRIES} entries.")
             clean_allowlist = [str(validate_relative_path(p)) for p in file_allowlist]
         elif clean_starter_files:
             clean_allowlist = sorted(clean_starter_files.keys())
@@ -1438,7 +1489,7 @@ class ForgeService:
                         f"Every entry in {label} must be an inline test object (file path references are rejected)."
                     )
                 try:
-                    case_bytes = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
+                    case_bytes = len(json.dumps(item, ensure_ascii=False, allow_nan=False).encode("utf-8"))
                 except (TypeError, ValueError) as exc:
                     raise ValidationError(f"Every entry in {label} must be JSON-serializable.") from exc
                 if case_bytes > MAX_TEST_CASE_BYTES:
@@ -1668,21 +1719,35 @@ class ForgeService:
             )
 
         learner = self.ensure_learner()
-        if session_id is not None:
-            session = self._require_open_session(session_id)
-            updated_session = session.model_copy(
-                update={
-                    "learning_objectives": parsed,
-                    "agent_client": agent_client,
-                    "updated_at": now_iso,
-                }
-            )
-            self.repo.upsert(updated_session)
-            scope = "session"
-        else:
-            updated_learner = learner.model_copy(update={"learning_objectives": parsed})
-            self.repo.upsert(updated_learner)
-            scope = "learner"
+        with self.db.transaction() as conn:
+            # Re-check inside the write lock: a concurrent purge may have removed a skill since validation.
+            for sid in all_skill_ids:
+                if conn.execute("SELECT 1 FROM skills WHERE skill_id = ?", (sid,)).fetchone() is None:
+                    raise NotFoundError(f"Unknown skill '{sid}' in learning objectives.")
+            if session_id is not None:
+                session = _conn_get(conn, models.Session, "sessions", "session_id", session_id)
+                if session is None:
+                    raise NotFoundError(f"Unknown session '{session_id}'.")
+                if session.state != SessionState.ACTIVE:
+                    raise StateTransitionError(
+                        f"Session '{session_id}' is {session.state.value} and closed to changes."
+                    )
+                _upsert(
+                    conn,
+                    session.model_copy(
+                        update={
+                            "learning_objectives": parsed,
+                            "agent_client": agent_client,
+                            "updated_at": now_iso,
+                        }
+                    ),
+                )
+                scope = "session"
+            else:
+                current_learner = _conn_get(conn, models.Learner, "learners", "learner_id", learner.learner_id)
+                assert current_learner is not None
+                _upsert(conn, current_learner.model_copy(update={"learning_objectives": parsed}))
+                scope = "learner"
 
         self.store.append(
             DomainEvent(
@@ -2263,7 +2328,7 @@ class ForgeService:
                 update={
                     "skill_id": skill_id,
                     "skill_version": skill_ver,
-                    "origin": ContentOrigin.AGENT if agent_client else ContentOrigin.LEGACY_PACK,
+                    "origin": ContentOrigin.AGENT,
                     "author": agent_client,
                     "created_at": _now_iso(),
                 }
@@ -2305,7 +2370,7 @@ class ForgeService:
                 raise NotFoundError(f"Unknown skill topic '{topic}'.")
             topic_skills = {topic: curriculum.skills[topic]}
             topic_exercises = {
-                evid: ex for evid, ex in curriculum.exercises.items() if ex.skill_id == topic
+                evid: ex for evid, ex in _schedulable_exercises(curriculum.exercises).items() if ex.skill_id == topic
             }
             plan = self.scheduler.plan(
                 topic_skills,
@@ -2342,7 +2407,7 @@ class ForgeService:
                 curriculum.skills,
                 mastery_views,
                 reviews,
-                curriculum.exercises,
+                _schedulable_exercises(curriculum.exercises),
                 project_skills=project_weights,
                 skill_versions=curriculum.skill_versions,
                 budget_minutes=budget_minutes,
@@ -2365,7 +2430,19 @@ class ForgeService:
             updated_at=now_iso,
             agent_client=agent_client,
         )
-        self.repo.upsert(session)
+        with self.db.transaction() as conn:
+            # Re-check inside the write lock: a concurrent purge may have removed planned skills/exercises.
+            for task in task_dicts:
+                if conn.execute(
+                    "SELECT 1 FROM exercise_versions WHERE exercise_version_id = ? AND skill_id = ?",
+                    (task["exercise_version_id"], task["skill_id"]),
+                ).fetchone() is None:
+                    raise NotFoundError(f"Planned exercise '{task['exercise_version_id']}' no longer exists.")
+            if project_id is not None and conn.execute(
+                "SELECT 1 FROM projects WHERE project_id = ?", (project_id,)
+            ).fetchone() is None:
+                raise NotFoundError(f"Unknown project '{project_id}'.")
+            _upsert(conn, session)
         return {
             "session": session.model_dump(mode="json"),
             "exercises": [
@@ -2779,6 +2856,10 @@ class ForgeService:
             created_at=now_iso,
         )
 
+    def _mark_evaluation_failed(self, attempt: models.Attempt) -> None:
+        failed_state = transition_attempt_state(attempt.state, AttemptState.EVALUATION_FAILED)
+        self.repo.upsert(attempt.model_copy(update={"state": failed_state, "updated_at": _now_iso()}))
+
     def submit_attempt(
         self,
         attempt_id: str,
@@ -2815,87 +2896,97 @@ class ForgeService:
 
         if attempt.session_id is not None:
             self._require_open_session(attempt.session_id)
-
-        now_iso = _now_iso()
-        entry_file = exercise.file_allowlist[0] if exercise.file_allowlist else "response.md"
-        if submission_files is not None:
-            files_map = _validate_files_map(
-                submission_files,
-                field="submission_files",
-                require_relative=(resolve_trusted_template(exercise) != "manual"),
-            )
-            raw_text = files_map.get(entry_file) or next(iter(files_map.values()), "")
-        else:
-            raw_text = (
-                submission_content
-                if submission_content is not None
-                else (attempt.submission_content if attempt.submission_content is not None else attempt.draft_content)
-            )
-            if len(raw_text.encode("utf-8")) > MAX_SUBMISSION_BYTES:
-                raise ValidationError(f"submission_content exceeds maximum size ({MAX_SUBMISSION_BYTES} bytes).")
-            files_map = {entry_file: raw_text}
-
-        is_executable = resolve_trusted_template(exercise) != "manual"
-        if is_executable and exercise.starter_files and files_map == dict(exercise.starter_files):
-            raise ValidationError("Submission is identical to the starter files; change the code before submitting.")
-
-        if attempt.state == AttemptState.ACTIVE:
-            digest = hashlib.sha256(
-                json.dumps(sorted(files_map.items()), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-            ).hexdigest()
-            attestation_val = (
-                self_attestation
-                if isinstance(self_attestation, SelfAttestation)
-                else (SelfAttestation(self_attestation) if self_attestation else attempt.self_attestation)
-            )
-            docs_val = docs_policy if docs_policy is not None else attempt.docs_policy
-            sub_state = transition_attempt_state(attempt.state, AttemptState.SUBMITTED)
-            attempt = attempt.model_copy(
-                update={
-                    "state": sub_state,
-                    "submission_content": raw_text,
-                    "submission_hash": digest,
-                    "self_attestation": attestation_val,
-                    "docs_policy": docs_val,
-                    "submitted_at": now_iso,
-                    "updated_at": now_iso,
-                }
-            )
-            self.repo.upsert(attempt)
-            self.store.append(
-                DomainEvent(
-                    event_type=EventType.ATTEMPT_SUBMITTED,
-                    learner_id=attempt.learner_id,
-                    payload={
-                        "attempt_id": attempt.attempt_id,
-                        "session_id": attempt.session_id,
-                        "skill_id": attempt.skill_id,
-                        "exercise_version_id": attempt.exercise_version_id,
-                        "submission_hash": digest,
-                        "self_attestation": attestation_val.value,
-                        "docs_policy": docs_val,
-                        "assessment_kind": attempt.assessment_kind,
-                        "is_assisted": attempt.is_assisted,
-                        **_agent_tag(agent_client),
-                    },
-                    occurred_at=now_iso,
-                    idempotency_key=full_key,
-                )
-            )
-        elif attempt.state in (AttemptState.SUBMITTED, AttemptState.EVALUATION_FAILED):
-            raw_text = attempt.submission_content or ""
-            files_map = {entry_file: raw_text}
-        else:
+        if attempt.state not in (AttemptState.ACTIVE, AttemptState.SUBMITTED, AttemptState.EVALUATION_FAILED):
             raise StateTransitionError(
                 f"Attempt '{attempt_id}' in state '{attempt.state.value}' cannot be submitted."
             )
 
-        # Prepare before EVALUATING is persisted: a prepare failure leaves the attempt SUBMITTED and resubmittable.
-        ws = self.controller.prepare(exercise, files_map) if is_executable else None
+        now_iso = _now_iso()
+        entry_file = exercise.file_allowlist[0] if exercise.file_allowlist else "response.md"
+        is_executable = resolve_trusted_template(exercise) != "manual"
+        if attempt.state == AttemptState.ACTIVE:
+            if submission_files is not None:
+                files_map = _validate_files_map(
+                    submission_files,
+                    field="submission_files",
+                    require_relative=is_executable,
+                )
+                raw_text = files_map.get(entry_file) or next(iter(files_map.values()), "")
+            else:
+                raw_text = (
+                    submission_content
+                    if submission_content is not None
+                    else (
+                        attempt.submission_content if attempt.submission_content is not None else attempt.draft_content
+                    )
+                )
+                if len(raw_text.encode("utf-8")) > MAX_SUBMISSION_BYTES:
+                    raise ValidationError(f"submission_content exceeds maximum size ({MAX_SUBMISSION_BYTES} bytes).")
+                files_map = {entry_file: raw_text}
+            if is_executable and exercise.starter_files and _equals_starter(files_map, exercise.starter_files):
+                raise ValidationError(
+                    "Submission is identical to the starter files; change the code before submitting."
+                )
+        else:
+            # Retry: re-run exactly what was locked at submission, every file of it.
+            raw_text = attempt.submission_content or ""
+            files_map = dict(attempt.submission_files) if attempt.submission_files else {entry_file: raw_text}
 
-        eval_state = transition_attempt_state(attempt.state, AttemptState.EVALUATING)
-        attempt = attempt.model_copy(update={"state": eval_state, "updated_at": _now_iso()})
-        self.repo.upsert(attempt)
+        # Validate the allowlist and materialize the workspace before anything locks the attempt: a rejected
+        # submission leaves the attempt resubmittable instead of locking a bad one.
+        ws = self.controller.prepare(exercise, files_map) if is_executable else None
+        try:
+            if attempt.state == AttemptState.ACTIVE:
+                digest = hashlib.sha256(
+                    json.dumps(sorted(files_map.items()), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                ).hexdigest()
+                attestation_val = (
+                    self_attestation
+                    if isinstance(self_attestation, SelfAttestation)
+                    else (SelfAttestation(self_attestation) if self_attestation else attempt.self_attestation)
+                )
+                docs_val = docs_policy if docs_policy is not None else attempt.docs_policy
+                sub_state = transition_attempt_state(attempt.state, AttemptState.SUBMITTED)
+                attempt = attempt.model_copy(
+                    update={
+                        "state": sub_state,
+                        "submission_content": raw_text,
+                        "submission_files": dict(files_map) if is_executable else None,
+                        "submission_hash": digest,
+                        "self_attestation": attestation_val,
+                        "docs_policy": docs_val,
+                        "submitted_at": now_iso,
+                        "updated_at": now_iso,
+                    }
+                )
+                self.repo.upsert(attempt)
+                self.store.append(
+                    DomainEvent(
+                        event_type=EventType.ATTEMPT_SUBMITTED,
+                        learner_id=attempt.learner_id,
+                        payload={
+                            "attempt_id": attempt.attempt_id,
+                            "session_id": attempt.session_id,
+                            "skill_id": attempt.skill_id,
+                            "exercise_version_id": attempt.exercise_version_id,
+                            "submission_hash": digest,
+                            "self_attestation": attestation_val.value,
+                            "docs_policy": docs_val,
+                            "assessment_kind": attempt.assessment_kind,
+                            "is_assisted": attempt.is_assisted,
+                            **_agent_tag(agent_client),
+                        },
+                        occurred_at=now_iso,
+                        idempotency_key=full_key,
+                    )
+                )
+
+            eval_state = transition_attempt_state(attempt.state, AttemptState.EVALUATING)
+            attempt = attempt.model_copy(update={"state": eval_state, "updated_at": _now_iso()})
+            self.repo.upsert(attempt)
+        except BaseException:
+            _cleanup_workspace(ws)
+            raise
 
         run_obj: models.Run | None = None
         if is_executable:
@@ -2914,16 +3005,19 @@ class ForgeService:
                     )
                 except ExecutionUnavailableError:
                     if not allow_manual_fallback:
-                        failed_state = transition_attempt_state(attempt.state, AttemptState.EVALUATION_FAILED)
-                        attempt = attempt.model_copy(update={"state": failed_state, "updated_at": _now_iso()})
-                        self.repo.upsert(attempt)
+                        self._mark_evaluation_failed(attempt)
                         raise
                     run_obj = self.controller.record_manual_fallback(
                         exercise,
                         attempt_id=attempt_id,
                         reason="Isolation runtime unavailable; recorded as manual unverified fallback.",
                     )
+                except BaseException:
+                    # Never strand the attempt in `evaluating`: record the failure so it can be resubmitted.
+                    self._mark_evaluation_failed(attempt)
+                    raise
             finally:
+                _cleanup_workspace(ws)
                 with self._runs_lock:
                     self._active_cancel_events.pop(attempt_id, None)
 

@@ -86,7 +86,7 @@ def test_executable_exercise_without_negative_case_is_rejected(
 ) -> None:
     svc = _svc_with_skill(tmp_path)
     _install_fake_runner(svc, monkeypatch, vacuous=False)
-    with pytest.raises(QuarantineError, match="starter_files or negative_solution"):
+    with pytest.raises(QuarantineError, match="require starter_files"):
         _author(svc, starter_files=None, file_allowlist=["solution.py"])
 
 
@@ -122,10 +122,10 @@ def test_submit_prepare_failure_leaves_attempt_recoverable_not_evaluating(
     monkeypatch.setattr(svc.controller, "prepare", boom)
     with pytest.raises(ValidationError):
         svc.submit_attempt(att["attempt_id"], submission_files=REFERENCE, agent_client="claude-code")
-    assert svc.get_attempt(att["attempt_id"])["attempt"]["state"] in ("submitted", "evaluation_failed")
+    assert svc.get_attempt(att["attempt_id"])["attempt"]["state"] == "active"
 
     monkeypatch.setattr(svc.controller, "prepare", good_prepare)
-    res = svc.submit_attempt(att["attempt_id"], agent_client="claude-code")
+    res = svc.submit_attempt(att["attempt_id"], submission_files=REFERENCE, agent_client="claude-code")
     assert res["grade"]["result"] == "pass"
 
 

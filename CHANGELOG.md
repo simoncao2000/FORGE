@@ -16,6 +16,10 @@ All notable changes to FORGE are documented in this file.
 - Dashboard exercise workspace, interview arena, ML lab view (synthetic data), project mutation UI, i18n table, and their client methods. Solving and grading happen in the agent.
 
 ### Fixed
+
+- Quarantine always runs the starter as a required failing case for agent exercises; `negative_solution` no longer bypasses it.
+- `submit_attempt` validates the file allowlist before locking, keeps every file for retries, marks attempts `evaluation_failed` on any runner error, and compares to starter after the state check ignoring whitespace. Migrations 006/007 repair stuck attempts, protect pre-004 transfer exercises from purge, and store multi-file submissions.
+- Downgraded legacy executable exercises are no longer recommended; prerequisite, objective and session writes re-check ids inside their transactions.
 - **Curriculum integrity:** agent-authored executable exercises must fail on their unsolved starter (no vacuous suites minting verified mastery) and unchanged-starter submissions are rejected; purge recomputes its keep-set inside the write transaction, keeps referenced prerequisites/objectives/task-plan skills, and skips the backup when nothing would be deleted; failed `prepare` no longer strands attempts in `evaluating`; concurrent `add_prerequisite` cycle check runs under the write lock; test-case size and `file_allowlist` count are capped; migration `005` backfills `origin='agent'` and downgrades unrunnable legacy exercises to manual.
 - Excluded `hints` (alongside hidden tests and reference solutions) from `_public_exercise_dict` so hints are only accessible via `request_attempt_hint`.
 - Blocked `save_draft`, `request_attempt_hint`, and `submit_attempt` on closed sessions.

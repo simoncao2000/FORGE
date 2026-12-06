@@ -223,19 +223,21 @@ def validate_exercise_quarantine(
         )
     checks.append("reference_solution_passed")
 
-    neg_outcome: RunOutcome | None = None
-    resolved_negative: dict[str, str] | None = None
+    # Negative cases: an explicit negative solution is an extra check, never a substitute for the starter check.
+    negative_cases: list[tuple[str, dict[str, str]]] = []
     neg_ref = getattr(exercise, "negative_solution_ref", None)
     if negative_solution_files is not None:
-        resolved_negative = dict(negative_solution_files)
+        negative_cases.append(("negative_solution", dict(negative_solution_files)))
     elif neg_ref is not None and pack_dir is not None:
-        resolved_negative = _load_solution_files(exercise, pack_dir, neg_ref, "negative_solution_ref")
-    elif exercise.origin == ContentOrigin.AGENT:
-        # Agent-authored suites must prove they can fail: the unsolved starter is the mandatory negative case.
+        negative_cases.append(
+            ("negative_solution", _load_solution_files(exercise, pack_dir, neg_ref, "negative_solution_ref"))
+        )
+    if exercise.origin == ContentOrigin.AGENT:
+        # Agent-authored suites must prove they can fail: the unsolved starter is a mandatory negative case.
         if not exercise.starter_files:
             raise QuarantineError(
                 f"Quarantine rejected '{exercise.exercise_version_id}': executable agent exercises require "
-                "starter_files or negative_solution so the suite is shown to fail an unsolved attempt.",
+                "starter_files so the suite is shown to fail an unsolved attempt (negative_solution is extra, not a substitute).",
                 details={"exercise_version_id": exercise.exercise_version_id},
             )
         if dict(exercise.starter_files) == dict(resolved_solution):
@@ -243,21 +245,22 @@ def validate_exercise_quarantine(
                 f"Quarantine rejected '{exercise.exercise_version_id}': starter files equal the reference solution.",
                 details={"exercise_version_id": exercise.exercise_version_id},
             )
-        resolved_negative = dict(exercise.starter_files)
+        negative_cases.append(("starter", dict(exercise.starter_files)))
 
-    if resolved_negative is not None:
+    neg_outcome: RunOutcome | None = None
+    for label, resolved_negative in negative_cases:
         try:
             ws_neg = controller.prepare(exercise, resolved_negative)
         except (SecurityError, ValidationError) as exc:
             raise QuarantineError(
-                f"Quarantine rejected negative solution workspace: {exc}",
+                f"Quarantine rejected {label} workspace: {exc}",
                 details={"exercise_version_id": exercise.exercise_version_id},
             ) from exc
 
         neg_run = controller.run(
             ws_neg,
             exercise,
-            attempt_id=f"quarantine-neg-{exercise.exercise_id}",
+            attempt_id=f"quarantine-neg-{label}-{exercise.exercise_id}",
             config=cfg,
             pack_dir=pack_dir,
         )
@@ -268,10 +271,11 @@ def validate_exercise_quarantine(
             RunOutcome.RUNTIME_ERROR,
         ):
             raise QuarantineError(
-                f"Quarantine rejected '{exercise.exercise_version_id}': the negative case (negative_solution_ref, "
+                f"Quarantine rejected '{exercise.exercise_version_id}': the {label} case (negative_solution_ref, "
                 f"negative_solution, or unsolved starter) must fail assertions, compile, or runtime, got '{neg_run.outcome.value}'.",
                 details={"exercise_version_id": exercise.exercise_version_id, "outcome": neg_run.outcome.value},
             )
+    if negative_cases:
         checks.append("negative_solution_rejected")
 
     return QuarantineReport(

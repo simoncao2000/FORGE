@@ -35,7 +35,7 @@ _TABLES: dict[type[BaseModel], tuple[str, tuple[str, ...]]] = {
     models.Source: ("sources", ("source_id",)),
 }
 
-_SUBMISSION_FIELDS = ("submission_content", "submission_hash", "mode")
+_SUBMISSION_FIELDS = ("submission_content", "submission_files", "submission_hash", "mode")
 _PRE_SUBMISSION_STATES = {models.AttemptState.CREATED, models.AttemptState.ACTIVE}
 _FROZEN_EXERCISE_FIELDS = (
     "skill_id",

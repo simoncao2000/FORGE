@@ -304,6 +304,7 @@ class Attempt(BaseModel):
     state: AttemptState = AttemptState.CREATED
     draft_content: str = ""
     submission_content: str | None = None
+    submission_files: dict[str, str] | None = None
     submission_hash: str | None = None
     self_attestation: SelfAttestation = SelfAttestation.UNKNOWN
     docs_policy: str = "none"

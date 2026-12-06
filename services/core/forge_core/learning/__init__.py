@@ -1,0 +1,48 @@
+"""FORGE deterministic learning engine: curriculum graph, BKT, assistance, mastery, reviews, evaluation."""
+
+from forge_core.learning.assistance import convert_attempt_to_assisted, request_hint, reveal_solution
+from forge_core.learning.bkt import EPSILON, MODEL_VERSION, LearnerModel, is_bkt_eligible
+from forge_core.learning.evaluation import (
+    DEFAULT_LIMITATIONS,
+    LearningEvaluationReport,
+    MetricRate,
+    SkillEvaluationSummary,
+    evaluate_learning_effectiveness,
+)
+from forge_core.learning.graph import (
+    CurriculumExercise,
+    CurriculumGraph,
+    CurriculumSkill,
+    check_content_migration,
+    load_curriculum,
+)
+from forge_core.learning.mastery import effective_display_label, replay_learning_state
+from forge_core.learning.scheduler import DailyPlan, Recommendation, Scheduler, review_date, schedule_review, utc
+
+__all__ = [
+    "CurriculumExercise",
+    "CurriculumGraph",
+    "CurriculumSkill",
+    "DEFAULT_LIMITATIONS",
+    "DailyPlan",
+    "EPSILON",
+    "LearnerModel",
+    "LearningEvaluationReport",
+    "MODEL_VERSION",
+    "MetricRate",
+    "Recommendation",
+    "Scheduler",
+    "SkillEvaluationSummary",
+    "check_content_migration",
+    "convert_attempt_to_assisted",
+    "effective_display_label",
+    "evaluate_learning_effectiveness",
+    "is_bkt_eligible",
+    "load_curriculum",
+    "replay_learning_state",
+    "request_hint",
+    "reveal_solution",
+    "review_date",
+    "schedule_review",
+    "utc",
+]

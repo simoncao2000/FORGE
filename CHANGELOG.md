@@ -2,6 +2,13 @@
 
 All notable changes to FORGE are documented in this file.
 
+## [1.2.1] - 2026-12-07
+
+### Added
+- **Single-command `npx` launcher (`package.json`, `bin/forge-mentor.mjs`):** zero-dependency Node launcher (`npx -y github:simoncao2000/FORGE` / `npx forge-mentor`) supporting install + automatic agent wiring, `--with-runners`, `--version-tag`, `--wheel`, and `uninstall` (`--purge-data`, `--remove-runners`) across macOS, Linux, and Windows, plus optional `publish-npm` job in `.github/workflows/release.yml`.
+- **Automatic agent setup (`forge setup`):** detects installed coding agents (`claude-code`, `codex`, `opencode`, `antigravity`) and configures both their MCP registration (`claude mcp add`, `codex mcp add`, `opencode.json`, `mcp_config.json`) and portable `SKILL.md` without overwriting existing entries or touching malformed configs. `scripts/install.sh` and `scripts/install.ps1` now run `forge setup` automatically after `forge init` (opt out with `FORGE_NO_SETUP=1`) and support `FORGE_WITH_RUNNERS=1`.
+- **Clean uninstallation (`forge uninstall`, `forge skill --uninstall`, `scripts/uninstall.sh`, `scripts/uninstall.ps1`):** disconnects FORGE MCP registrations and `SKILL.md` across agents cleanly and removes the `forge-mentor` package (`uv`/`pipx`/venv). Preserves `FORGE_HOME` learner data and Docker images by default; adds opt-in `--purge-data` / `FORGE_PURGE_DATA=1` and `--remove-runners` / `FORGE_REMOVE_RUNNERS=1` flags, with dry-run preview when `--yes` is omitted on the CLI.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

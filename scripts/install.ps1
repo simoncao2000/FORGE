@@ -10,6 +10,8 @@ $ForgeInstallDir = if ($env:FORGE_INSTALL_DIR) { $env:FORGE_INSTALL_DIR } else {
 $ForgeInstallMethod = if ($env:FORGE_INSTALL_METHOD) { $env:FORGE_INSTALL_METHOD } else { 'auto' }
 $ForgeWheelPath = $env:FORGE_WHEEL_PATH
 $ForgeNoInit = $env:FORGE_NO_INIT
+$ForgeNoSetup = $env:FORGE_NO_SETUP
+$ForgeWithRunners = $env:FORGE_WITH_RUNNERS
 
 function Write-ForgeInfo([string]$Message) {
     Write-Host "[forge] $Message"
@@ -135,14 +137,35 @@ try {
         & $ForgeBin init | Out-Null
     }
 
+    if ($ForgeNoSetup -ne '1') {
+        try {
+            & $ForgeBin setup --forge-bin $ForgeBin
+        }
+        catch {
+            Write-ForgeInfo "Auto-setup encountered a warning; run `"$ForgeBin setup`" anytime."
+        }
+    }
+
+    if ($ForgeWithRunners -eq '1') {
+        try {
+            & $ForgeBin runners build --with-postgres
+        }
+        catch {
+            Write-ForgeInfo "Runner build encountered a warning; run `"$ForgeBin runners build --with-postgres`" later."
+        }
+    }
+
     $VersionOut = & $ForgeBin --version
     Write-ForgeInfo "Installed $VersionOut at $ForgeBin"
     Write-Host ''
     Write-Host 'Next steps:'
-    Write-Host "  1. Connect your agent: claude mcp add --scope user forge -- `"$ForgeBin`" mcp"
-    Write-Host "     Install agent skill: `"$ForgeBin`" skill --install claude-code"
-    Write-Host "  2. Launch dashboard:   `"$ForgeBin`" serve"
-    Write-Host "  3. Build Docker labs:  `"$ForgeBin`" runners build --with-postgres"
+    Write-Host '  1. Open your connected agent (Claude Code, Codex, OpenCode, or Antigravity) and ask:'
+    Write-Host '       "Use FORGE to teach me Rust."'
+    Write-Host "     Re-run setup anytime:  `"$ForgeBin`" setup"
+    Write-Host "  2. Launch dashboard:      `"$ForgeBin`" serve"
+    Write-Host "  3. Build Docker labs:     `"$ForgeBin`" runners build --with-postgres"
+    Write-Host "  4. Uninstall anytime:     npx -y github:$ForgeRepo uninstall"
+    Write-Host "                            irm https://raw.githubusercontent.com/$ForgeRepo/main/scripts/uninstall.ps1 | iex"
 }
 finally {
     Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue

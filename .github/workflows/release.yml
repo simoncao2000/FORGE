@@ -54,10 +54,13 @@ jobs:
           EXPECTED_VER="$(echo "${GITHUB_REF_NAME}" | sed 's/^v//')"
           (
             cd /tmp
+            export HOME=/tmp/forge-smoke-home
             export FORGE_HOME=/tmp/forge-smoke-home
             rm -rf "$FORGE_HOME"
             /tmp/forge-smoke/bin/forge --version
             /tmp/forge-smoke/bin/forge init
+            /tmp/forge-smoke/bin/forge setup --json >/dev/null
+            /tmp/forge-smoke/bin/forge uninstall --json >/dev/null
             /tmp/forge-smoke/bin/forge doctor --json
             /tmp/forge-smoke/bin/forge skill >/dev/null
             /tmp/forge-smoke/bin/forge tool >/dev/null
@@ -97,11 +100,27 @@ jobs:
               install_block = (
                   "\n\n### Quick Install\n\n"
                   "```bash\n"
+                  "npx -y github:simoncao2000/FORGE\n"
+                  "```\n\n"
+                  "Or without Node.js:\n\n"
+                  "```bash\n"
                   "curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.sh | sh\n"
                   "```\n\n"
                   "Windows (PowerShell):\n\n"
                   "```powershell\n"
                   "irm https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.ps1 | iex\n"
+                  "```\n\n"
+                  "### Uninstall\n\n"
+                  "```bash\n"
+                  "npx -y github:simoncao2000/FORGE uninstall\n"
+                  "```\n\n"
+                  "Or without Node.js:\n\n"
+                  "```bash\n"
+                  "curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/uninstall.sh | sh\n"
+                  "```\n\n"
+                  "Windows (PowerShell):\n\n"
+                  "```powershell\n"
+                  "irm https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/uninstall.ps1 | iex\n"
                   "```\n"
               )
               out.write_text(f"## FORGE {tag}\n\n{body}{install_block}", encoding="utf-8")
@@ -149,3 +168,24 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/
+
+  publish-npm:
+    name: Publish npx Launcher to npm (Optional)
+    needs: release
+    if: vars.ENABLE_NPM_PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - name: Publish npm launcher package
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public

@@ -52,6 +52,12 @@ Pinned Runner Images Built/Verified:
 - [x] Automated tag-driven GitHub Release pipeline (`.github/workflows/release.yml`) and unit coverage (`tests/unit/test_packaging_and_setup.py`)
 - [x] Updated `README.md`, `docs/agents/SETUP.md`, and `CHANGELOG.md` for `v1.2.0`
 
+## Automatic Agent Setup, `npx` Launcher & Clean Uninstall (v1.2.1)
+- [x] Added root `package.json` and `bin/forge-mentor.mjs` zero-dependency `npx` launcher (`npx -y github:simoncao2000/FORGE` + `uninstall`) and optional `publish-npm` release job
+- [x] Added `services/core/forge_core/agent_setup.py`, `forge setup`, `forge uninstall` (dry-run default, `--yes`, `--agents-only`, `--purge-data`, `--remove-runners`), and `forge skill --uninstall`
+- [x] Updated `scripts/install.sh` and `scripts/install.ps1` to auto-configure detected agents (`FORGE_NO_SETUP=1` opts out, `FORGE_WITH_RUNNERS=1` builds runners)
+- [x] Added `scripts/uninstall.sh` and `scripts/uninstall.ps1` for one-line disconnect and package removal
+
 ## Blocked / Environment Notes
 - All 32 conformance gates (`A01`–`A32`) run locally with zero external API keys required when Docker + pinned runner images are present.
 - Windows runtime execution was not tested on a native Windows host (path handling uses `pathlib.Path` + `PurePosixPath` cross-platform helpers).

@@ -16,6 +16,16 @@ from pathlib import Path
 from typing import Any, get_args, get_origin
 
 from forge_core import __version__
+from forge_core.agent_setup import (
+    SKILL_AGENT_PATHS,
+    SUPPORTED_AGENTS,
+    atomic_write_text as _atomic_write_text,
+    install_skill,
+    plan_uninstall,
+    run_uninstall,
+    setup_agents,
+    uninstall_skill,
+)
 from forge_core.config import resolve_docker_dir, resolve_repo_root, resolve_skill_path
 from forge_core.errors import ForgeError
 from forge_core.runner.isolation import check_isolation
@@ -60,13 +70,6 @@ _GATE_TEST_MAP: list[tuple[str, str, tuple[str, ...]]] = [
 
 def _print_json(data: Any) -> None:
     print(json.dumps(data, indent=2))
-
-
-def _atomic_write_text(dest: Path, content: str) -> None:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, dest)
 
 
 def _run_web_accessibility_check(repo_root: Path) -> tuple[str, str]:
@@ -311,15 +314,64 @@ def build_parser() -> argparse.ArgumentParser:
     tool_p.add_argument("name", nargs="?", default=None, help="Tool name, e.g. forge_get_mission.")
     tool_p.add_argument("args", nargs="*", metavar="key=value", help="Tool arguments; values parse as JSON if valid.")
 
-    skill_p = subparsers.add_parser("skill", help="Print or install the portable FORGE agent skill (SKILL.md).")
+    skill_p = subparsers.add_parser("skill", help="Print, install, or remove the portable FORGE agent skill (SKILL.md).")
     skill_target = skill_p.add_mutually_exclusive_group()
     skill_target.add_argument(
         "--install",
-        choices=("claude-code", "codex", "opencode", "antigravity"),
+        choices=SUPPORTED_AGENTS,
         default=None,
         help="Install SKILL.md into the given agent's local skills directory.",
     )
+    skill_target.add_argument(
+        "--uninstall",
+        choices=SUPPORTED_AGENTS,
+        default=None,
+        help="Remove SKILL.md from the given agent's local skills directory.",
+    )
     skill_target.add_argument("--out", type=Path, default=None, help="Write SKILL.md to a custom destination path.")
+
+    setup_p = subparsers.add_parser("setup", help="Auto-detect coding agents and configure FORGE MCP + SKILL.md.")
+    setup_p.add_argument(
+        "--agent",
+        action="append",
+        choices=(*SUPPORTED_AGENTS, "all"),
+        default=None,
+        help="Target agent(s) to configure (repeatable). Defaults to auto-detected installed agents.",
+    )
+    setup_p.add_argument("--forge-bin", default=None, help="Explicit path to the forge executable for MCP config.")
+    setup_p.add_argument("--skip-mcp", action="store_true", help="Skip MCP server registration.")
+    setup_p.add_argument("--skip-skill", action="store_true", help="Skip SKILL.md installation.")
+    setup_p.add_argument("--json", action="store_true", help="Emit JSON output.")
+
+    uninstall_p = subparsers.add_parser(
+        "uninstall",
+        help="Disconnect FORGE from coding agents and optionally purge learner data and runner images.",
+    )
+    uninstall_p.add_argument(
+        "--agent",
+        action="append",
+        choices=(*SUPPORTED_AGENTS, "all"),
+        default=None,
+        help="Target agent(s) to disconnect (repeatable). Defaults to all supported agents.",
+    )
+    uninstall_p.add_argument("--yes", action="store_true", help="Apply uninstall actions (defaults to dry-run preview).")
+    uninstall_p.add_argument("--dry-run", action="store_true", help="Preview uninstall actions without changing files.")
+    uninstall_p.add_argument(
+        "--agents-only",
+        action="store_true",
+        help="Disconnect agent MCP configs and SKILL.md only (used when package removal is handled externally).",
+    )
+    uninstall_p.add_argument(
+        "--purge-data",
+        action="store_true",
+        help="Also delete forge.db and config.yaml inside FORGE_HOME.",
+    )
+    uninstall_p.add_argument(
+        "--remove-runners",
+        action="store_true",
+        help="Also remove built FORGE Docker runner images (keeps shared postgres:16).",
+    )
+    uninstall_p.add_argument("--json", action="store_true", help="Emit JSON output.")
 
     runners_p = subparsers.add_parser("runners", help="Manage isolated Docker runner images.")
     runners_sub = runners_p.add_subparsers(dest="runners_cmd", required=True)
@@ -331,25 +383,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-_SKILL_AGENT_PATHS: dict[str, tuple[str, ...]] = {
-    "claude-code": (".claude", "skills", "forge", "SKILL.md"),
-    "codex": (".codex", "skills", "forge", "SKILL.md"),
-    "opencode": (".config", "opencode", "skills", "forge", "SKILL.md"),
-    "antigravity": (".gemini", "antigravity", "skills", "forge", "SKILL.md"),
-}
-
-
 def _run_skill(args: argparse.Namespace) -> int:
+    if args.uninstall is not None:
+        res = uninstall_skill(args.uninstall)
+        _print_json({"uninstalled": res["path"], "agent": args.uninstall, "status": res["status"]})
+        return 0
+    if args.install is not None:
+        try:
+            dest = install_skill(args.install)
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        _print_json({"installed": str(dest), "agent": args.install})
+        return 0
     skill_path = resolve_skill_path()
     if skill_path is None:
         print("FORGE SKILL.md could not be located in this checkout or installed package.", file=sys.stderr)
         return 1
     content = skill_path.read_text(encoding="utf-8")
-    if args.install is not None:
-        dest = Path.home().joinpath(*_SKILL_AGENT_PATHS[args.install])
-        _atomic_write_text(dest, content)
-        _print_json({"installed": str(dest), "agent": args.install})
-        return 0
     if args.out is not None:
         dest = args.out.expanduser().resolve()
         _atomic_write_text(dest, content)
@@ -359,6 +410,71 @@ def _run_skill(args: argparse.Namespace) -> int:
     if not content.endswith("\n"):
         sys.stdout.write("\n")
     return 0
+
+
+def _run_setup(args: argparse.Namespace) -> int:
+    report = setup_agents(
+        args.agent,
+        forge_bin=args.forge_bin,
+        install_mcp=not args.skip_mcp,
+        install_skills=not args.skip_skill,
+    )
+    if args.json:
+        _print_json(report)
+    else:
+        targets = report["target_agents"]
+        if not targets:
+            print("No supported coding agents detected automatically.")
+            print("Specify one explicitly with: forge setup --agent claude-code|codex|opencode|antigravity")
+        else:
+            print(f"FORGE agent setup (binary: {report['forge_bin']}):")
+            for agent, entry in report["agents"].items():
+                mcp_info = entry["mcp"]
+                skill_info = entry["skill"]
+                print(f"  - {agent}: mcp={mcp_info['status']}, skill={skill_info['status']}")
+                if mcp_info.get("hint"):
+                    print(f"      hint: {mcp_info['hint']}")
+                if mcp_info.get("detail"):
+                    print(f"      detail: {mcp_info['detail']}")
+    has_error = any(
+        entry[part].get("status") == "error"
+        for entry in report["agents"].values()
+        for part in ("mcp", "skill")
+    )
+    return 1 if has_error else 0
+
+
+def _run_uninstall(args: argparse.Namespace) -> int:
+    dry_run = bool(args.dry_run or not args.yes)
+    kwargs: dict[str, Any] = {
+        "agents": args.agent,
+        "forge_home": args.home,
+        "purge_data": args.purge_data,
+        "remove_runners": args.remove_runners,
+        "agents_only": args.agents_only,
+    }
+    report = plan_uninstall(**kwargs) if dry_run else run_uninstall(**kwargs)
+    if args.json:
+        _print_json(report)
+    else:
+        mode = "DRY RUN (pass --yes to apply)" if dry_run else "APPLIED"
+        print(f"FORGE uninstall ({mode})")
+        for agent, entry in report["agents"].items():
+            print(f"  - {agent}: mcp={entry['mcp']['status']}, skill={entry['skill']['status']}")
+            if entry["mcp"].get("detail"):
+                print(f"      detail: {entry['mcp']['detail']}")
+        data_info = report["data"]
+        print(f"  Data ({data_info['forge_home']}): {data_info['action']}")
+        if data_info["action"] in {"preserve", "preserved"} and data_info.get("files", data_info.get("preserved_files")):
+            print("    (pass --purge-data to delete forge.db and config.yaml)")
+        run_info = report["runners"]
+        print(f"  Docker runners: {run_info['action']}")
+        for tag, state in run_info.get("images", {}).items():
+            print(f"    - {tag}: {state}")
+        if run_info.get("note"):
+            print(f"    ({run_info['note']})")
+    has_error = any(entry["mcp"].get("status") == "error" for entry in report["agents"].values())
+    return 1 if has_error else 0
 
 
 def _inspect_docker_image(tag: str) -> dict[str, Any]:
@@ -519,6 +635,10 @@ def main(argv: list[str] | None = None) -> int:
             return _run_tool(args)
         if args.command == "skill":
             return _run_skill(args)
+        if args.command == "setup":
+            return _run_setup(args)
+        if args.command == "uninstall":
+            return _run_uninstall(args)
         if args.command == "runners" and args.runners_cmd == "build":
             return _run_runners_build(args)
 

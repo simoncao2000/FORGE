@@ -1,0 +1,39 @@
+{
+  "name": "forge-mentor",
+  "version": "1.2.1",
+  "description": "Zero-clone installer and setup launcher for FORGE (local-first deterministic learning engine for AI coding agents)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "forge-mentor": "bin/forge-mentor.mjs"
+  },
+  "files": [
+    "bin/forge-mentor.mjs",
+    "scripts/install.sh",
+    "scripts/install.ps1",
+    "scripts/uninstall.sh",
+    "scripts/uninstall.ps1",
+    "README.md",
+    "LICENSE"
+  ],
+  "homepage": "https://github.com/simoncao2000/FORGE#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/simoncao2000/FORGE.git"
+  },
+  "bugs": {
+    "url": "https://github.com/simoncao2000/FORGE/issues"
+  },
+  "keywords": [
+    "forge",
+    "mcp",
+    "learning-engine",
+    "bayesian-knowledge-tracing",
+    "claude-code",
+    "codex",
+    "opencode"
+  ]
+}

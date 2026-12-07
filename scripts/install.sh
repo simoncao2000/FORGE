@@ -11,6 +11,8 @@ FORGE_BIN_DIR="${FORGE_BIN_DIR:-$HOME/.local/bin}"
 FORGE_INSTALL_METHOD="${FORGE_INSTALL_METHOD:-auto}"
 FORGE_WHEEL_PATH="${FORGE_WHEEL_PATH:-}"
 FORGE_NO_INIT="${FORGE_NO_INIT:-0}"
+FORGE_NO_SETUP="${FORGE_NO_SETUP:-0}"
+FORGE_WITH_RUNNERS="${FORGE_WITH_RUNNERS:-0}"
 
 say() {
     printf '[forge] %s\n' "$*"
@@ -158,6 +160,18 @@ if [ "$FORGE_NO_INIT" != "1" ]; then
     "$FORGE_BIN" init >/dev/null
 fi
 
+if [ "$FORGE_NO_SETUP" != "1" ]; then
+    if ! "$FORGE_BIN" setup --forge-bin "$FORGE_BIN"; then
+        say "Auto-setup encountered a warning; run '${FORGE_BIN} setup' anytime."
+    fi
+fi
+
+if [ "$FORGE_WITH_RUNNERS" = "1" ]; then
+    if ! "$FORGE_BIN" runners build --with-postgres; then
+        say "Runner build encountered a warning; run '${FORGE_BIN} runners build --with-postgres' later."
+    fi
+fi
+
 VERSION_OUT="$("$FORGE_BIN" --version 2>/dev/null || echo "forge")"
 say "Installed ${VERSION_OUT} at ${FORGE_BIN}"
 
@@ -171,10 +185,14 @@ case ":${PATH}:" in
 esac
 
 printf '\nNext steps:\n'
-printf '  1. Connect your agent:\n'
-printf '       claude mcp add --scope user forge -- "%s" mcp\n' "$FORGE_BIN"
-printf '       "%s" skill --install claude-code   # or codex / opencode / antigravity\n' "$FORGE_BIN"
+printf '  1. Open your connected agent (Claude Code, Codex, OpenCode, or Antigravity) and ask:\n'
+printf '       "Use FORGE to teach me Rust."\n'
+printf '     Re-run or target a specific agent anytime:\n'
+printf '       "%s" setup\n' "$FORGE_BIN"
 printf '  2. Launch the companion dashboard:\n'
 printf '       "%s" serve   # opens on http://127.0.0.1:8420\n' "$FORGE_BIN"
 printf '  3. (Optional) Enable Docker code verification:\n'
 printf '       "%s" runners build --with-postgres\n' "$FORGE_BIN"
+printf '  4. Uninstall anytime:\n'
+printf '       npx -y github:%s uninstall\n' "$FORGE_REPO"
+printf '       curl -fsSL https://raw.githubusercontent.com/%s/main/scripts/uninstall.sh | sh\n' "$FORGE_REPO"

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "forge-mentor"
-version = "1.2.0"
+version = "1.2.1"
 description = "FORGE — Local-first deterministic learning engine for AI coding agents"
 readme = "README.md"
 license = "MIT"

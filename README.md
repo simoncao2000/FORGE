@@ -8,39 +8,36 @@ FORGE is a local learning engine for engineers. You learn with the agent you alr
 
 ## Quick start
 
-**1. Install (one line, no repo clone required)**
-
-macOS / Linux:
+**1. Install & auto-connect your agent (one command, no repo clone required)**
 
 ```bash
+npx -y github:simoncao2000/FORGE
+```
+
+Without Node.js (macOS / Linux & Windows PowerShell):
+
+```bash
+# macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.sh | sh
 ```
 
-Windows (PowerShell):
-
 ```powershell
+# Windows (PowerShell)
 irm https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.ps1 | iex
 ```
 
-Or install the self-contained wheel directly with `pipx` or `uv`:
+The installer verifies SHA-256, initializes `~/.forge`, and automatically runs `forge setup` to wire MCP + `SKILL.md` for every detected agent (Claude Code, Codex, OpenCode, Antigravity). Or install the wheel manually with `pipx`:
 
 ```bash
-pipx install https://github.com/simoncao2000/FORGE/releases/download/v1.2.0/forge_mentor-1.2.0-py3-none-any.whl
-forge init
+pipx install https://github.com/simoncao2000/FORGE/releases/download/v1.2.1/forge_mentor-1.2.1-py3-none-any.whl
+forge init && forge setup
 ```
 
-**2. Connect your agent** (Claude Code shown; Codex, OpenCode, Antigravity, and CLI-only in [docs/agents/SETUP.md](docs/agents/SETUP.md))
-
-```bash
-claude mcp add --scope user forge -- "$(command -v forge)" mcp
-forge skill --install claude-code
-```
-
-**3. Ask your agent**
+**2. Open your agent and ask**
 
 > Use FORGE to teach me Rust.
 
-That's it. A new install starts empty. Your agent diagnoses what you know, builds the skills, prerequisites and exercises for your goal, and teaches. FORGE records every step.
+That's it. A new install starts empty. Your agent diagnoses what you know, builds the skills, prerequisites and exercises for your goal, and teaches. FORGE records every step. Manual or per-agent wiring is in [docs/agents/SETUP.md](docs/agents/SETUP.md).
 
 ## How it works
 
@@ -84,7 +81,8 @@ This builds the Python/Node and Rust runner images and pulls `postgres:16`. With
 |---|---|
 | `forge mcp` | Serve the 31 `forge_*` tools to your agent over stdio |
 | `forge tool [name key=value ...]` | Call one tool directly (no MCP); omit the name to list them |
-| `forge skill --install <agent>` | Install `SKILL.md` for Claude Code, Codex, OpenCode, or Antigravity (omit to print) |
+| `forge setup [--agent <agent>]` | Auto-detect coding agents and register FORGE MCP + `SKILL.md` |
+| `forge skill --install <agent>` | Install `SKILL.md` (`--uninstall` removes it; omit flags to print) |
 | `forge serve` | Run the API and dashboard on `127.0.0.1:8420` |
 | `forge runners build --with-postgres` | Build Python/Node + Rust runner containers and pull `postgres:16` |
 | `forge doctor` | Check Docker, toolchains and the database |
@@ -93,8 +91,41 @@ This builds the Python/Node and Rust runner images and pulls `postgres:16`. With
 | `forge evidence export --out case-study.md` | Export a cited, secret-redacted portfolio |
 | `forge backup --out backup.db` | Atomic backup (`forge restore --in backup.db --yes` to restore) |
 | `forge verify` | Run the conformance gates; reports `PASSED`, `FAILED` or `BLOCKED` |
+| `forge uninstall [--yes] [--purge-data]` | Disconnect agents and optionally purge `FORGE_HOME` data and runners |
 
 Run `forge <command> --help` for the rest. Upgrading from a version with preloaded content? `forge content purge-preloaded` shows what it would remove; add `--yes` to back up and apply. Anything with learner history is kept.
+
+## Uninstall
+
+Disconnect all coding agents and remove the installed FORGE package (keeps your `~/.forge` learning history unless you pass `--purge-data` / `FORGE_PURGE_DATA=1`):
+
+```bash
+npx -y github:simoncao2000/FORGE uninstall
+# Also delete ~/.forge/forge.db and config.yaml:
+npx -y github:simoncao2000/FORGE uninstall --purge-data
+```
+
+Without Node.js:
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/uninstall.sh | sh
+
+# Also delete ~/.forge/forge.db and config.yaml
+FORGE_PURGE_DATA=1 curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/uninstall.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/uninstall.ps1 | iex
+```
+
+Or preview/disconnect directly via the CLI (`forge uninstall` defaults to a dry run):
+
+```bash
+forge uninstall --yes --purge-data --remove-runners
+```
 
 ## Trust and safety
 

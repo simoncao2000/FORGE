@@ -83,8 +83,23 @@ def test_packaged_asset_fallbacks_when_repo_absent(
 
 def test_build_release_stages_and_cleans_up_without_leaving_artifacts(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[2]
-    web_dist = repo_root / "apps" / "web" / "dist"
-    assert (web_dist / "index.html").is_file(), "Expected built apps/web/dist/index.html for packaging test"
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "apps" / "web" / "dist" / "assets").mkdir(parents=True)
+    (fake_repo / "apps" / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (fake_repo / "apps" / "web" / "dist" / "assets" / "app.js").write_text("console.log(1);", encoding="utf-8")
+    (fake_repo / "skills" / "forge").mkdir(parents=True)
+    shutil.copy2(repo_root / "skills" / "forge" / "SKILL.md", fake_repo / "skills" / "forge" / "SKILL.md")
+    (fake_repo / "docker").mkdir()
+    shutil.copy2(repo_root / "docker" / "Dockerfile.polyglot", fake_repo / "docker" / "Dockerfile.polyglot")
+    shutil.copy2(repo_root / "docker" / "Dockerfile.rust", fake_repo / "docker" / "Dockerfile.rust")
+    (fake_repo / "content" / "fixtures").mkdir(parents=True)
+    shutil.copy2(repo_root / "content" / "fixtures" / "sample.pdf", fake_repo / "content" / "fixtures" / "sample.pdf")
+    shutil.copy2(
+        repo_root / "content" / "fixtures" / "ml_synthetic_events.csv",
+        fake_repo / "content" / "fixtures" / "ml_synthetic_events.csv",
+    )
+    pkg = fake_repo / "services" / "core" / "forge_core"
+    pkg.mkdir(parents=True)
 
     from importlib.util import module_from_spec, spec_from_file_location
 
@@ -93,14 +108,10 @@ def test_build_release_stages_and_cleans_up_without_leaving_artifacts(tmp_path: 
     mod = module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    # Exercise staging + cleanup on a throwaway copy of repo_root without invoking pip.
-    pkg = repo_root / "services" / "core" / "forge_core"
-    assert not (pkg / "web_dist").exists()
-    assert not (pkg / "bundled").exists()
-
-    web_dst, bundled_dst = mod._stage_assets(repo_root)
+    web_dst, bundled_dst = mod._stage_assets(fake_repo)
     try:
         assert (web_dst / "index.html").is_file()
+        assert (web_dst / "assets" / "app.js").is_file()
         assert (bundled_dst / "SKILL.md").is_file()
         assert (bundled_dst / "docker" / "Dockerfile.polyglot").is_file()
         assert (bundled_dst / "docker" / "Dockerfile.rust").is_file()

@@ -1,6 +1,6 @@
 # FORGE v1 Implementation Progress
 
-Last updated: 2026-12-06
+Last updated: 2026-12-07
 Active branch: `main`
 Python toolchain: `.venv/bin/python` (Python 3.13.13)
 Node toolchain: `v26.14.0`, `pnpm 10.33.0`
@@ -37,10 +37,12 @@ Pinned Runner Images Built/Verified:
 - [x] Dashboard read endpoints: `GET /api/v1/activity`, `GET /api/v1/sessions`, `GET /api/v1/agent/status`; honest unassessed reporting (`p: null`, `fraction: null` on zero denominators)
 - [x] Safe migration: `forge content purge-preloaded` (`--dry-run` default, `--yes` writes backup via `backup_data`, keeps items with history as `legacy_pack`, idempotent)
 - [x] Security & review hardening: excluded `hints` from `_public_exercise_dict`, enforced closed-session guards on draft/hint/submit, restricted `propose_assessment` to qualitative exercises, bounded tool inputs, tagged `SOLUTION_REVEALED` with `agent_client`, fixed `forge tool` string arg parsing
+- [x] Quarantine & Postgres RLS hardening (rounds 4–9, `c87be7e`..`ca5a209`): starter-overlay and no-op quarantine invariants, `python3 -I` harness isolation, strict canonical path validation, least-privilege `forge_learner` Postgres execution, direct non-superuser check roles, frozen baseline object/ACL/data state, SQLSTATE `42501` denial grading, and 0-row denied `UPDATE`/`DELETE` checks; round-9 security review passed with 0 high findings (residual low limitations recorded in ADR-004)
 - [x] Docs: ADR-004, updated `skills/forge/SKILL.md`, `SPEC.md`, `README.md`, `docs/agents/SETUP.md`, `CHANGELOG.md`
 
 ## Dashboard Rebuild (v1.2.0-dev)
 - `apps/web` rebuilt on Astryx; 8 views, light/dark, empty states per view, no demo data. Verified against a real API seeded through `forge tool` (incl. a Docker-run `verified_execution` attempt and scheduled review). Screens at 320/768/1024/1440, both themes, plus fresh-home empty states.
+- Fixed narrow-viewport (320px) Evidence Limitations text overflow (`cbbbb97`).
 - Not built: command palette (`⌘K`), project import/approval/handoff UI (agent-driven now).
 
 ## Blocked / Environment Notes

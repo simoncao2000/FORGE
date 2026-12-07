@@ -849,6 +849,7 @@
   font-size: var(--text-xs);
   color: var(--muted);
   max-width: 65ch;
+  overflow-wrap: anywhere; /* long unbroken tokens must not widen the page at 320px */
 }
 
 /* Shortcuts & palette dialog */

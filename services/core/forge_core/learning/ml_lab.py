@@ -13,7 +13,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from forge_core.config import resolve_repo_root
+from forge_core.config import resolve_fixtures_dir
 from forge_core.domain import BKTParams
 from forge_core.errors import ValidationError
 from forge_core.learning.bkt import EPSILON, LearnerModel
@@ -76,7 +76,7 @@ class MLLabResult(BaseModel):
 
 
 def _default_dataset_path() -> Path:
-    return resolve_repo_root() / "content" / "fixtures" / "ml_synthetic_events.csv"
+    return resolve_fixtures_dir() / "ml_synthetic_events.csv"
 
 
 def _manual_bkt_step(

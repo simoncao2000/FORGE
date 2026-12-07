@@ -8,20 +8,32 @@ FORGE is a local learning engine for engineers. You learn with the agent you alr
 
 ## Quick start
 
-**1. Install**
+**1. Install (one line, no repo clone required)**
+
+macOS / Linux:
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.lock
-.venv/bin/pip install -e . --no-deps
-.venv/bin/forge init
+curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.sh | sh
 ```
 
-**2. Connect your agent** (Claude Code shown; others in [docs/agents/SETUP.md](docs/agents/SETUP.md))
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.ps1 | iex
+```
+
+Or install the self-contained wheel directly with `pipx` or `uv`:
 
 ```bash
-claude mcp add --scope user forge -- "$PWD/.venv/bin/forge" mcp
-mkdir -p ~/.claude/skills/forge && cp skills/forge/SKILL.md ~/.claude/skills/forge/
+pipx install https://github.com/simoncao2000/FORGE/releases/download/v1.2.0/forge_mentor-1.2.0-py3-none-any.whl
+forge init
+```
+
+**2. Connect your agent** (Claude Code shown; Codex, OpenCode, Antigravity, and CLI-only in [docs/agents/SETUP.md](docs/agents/SETUP.md))
+
+```bash
+claude mcp add --scope user forge -- "$(command -v forge)" mcp
+forge skill --install claude-code
 ```
 
 **3. Ask your agent**
@@ -47,11 +59,10 @@ Design notes: [ADR-003](docs/decisions/003-agent-first-mcp.md) (agent-first) and
 ## Dashboard
 
 ```bash
-cd apps/web && pnpm install --frozen-lockfile && pnpm build && cd ../..
-.venv/bin/forge serve
+forge serve
 ```
 
-Open <http://127.0.0.1:8420>. The dashboard is a read-mostly logbook of what your agent did: Overview, Activity, Skill map, Mastery & gaps, Reviews, Projects, Evidence and Settings. Light and dark themes; press `?` for keyboard shortcuts.
+Open <http://127.0.0.1:8420>. The dashboard is pre-built inside the release package (no Node needed to run it) and acts as a read-mostly logbook of what your agent did: Overview, Activity, Skill map, Mastery & gaps, Reviews, Projects, Evidence and Settings. Light and dark themes; press `?` for keyboard shortcuts.
 
 | Skill map (dark) | First run |
 |---|---|
@@ -62,10 +73,10 @@ Open <http://127.0.0.1:8420>. The dashboard is a read-mostly logbook of what you
 Exercises that run code need Docker:
 
 ```bash
-.venv/bin/python scripts/setup_runners.py
+forge runners build --with-postgres
 ```
 
-This builds the Python/Node and Rust runner images. Without Docker, FORGE fails closed and offers a clearly marked `manual_unverified` path instead.
+This builds the Python/Node and Rust runner images and pulls `postgres:16`. Without Docker, FORGE fails closed and offers a clearly marked `manual_unverified` path instead.
 
 ## CLI essentials
 
@@ -73,7 +84,9 @@ This builds the Python/Node and Rust runner images. Without Docker, FORGE fails 
 |---|---|
 | `forge mcp` | Serve the 31 `forge_*` tools to your agent over stdio |
 | `forge tool [name key=value ...]` | Call one tool directly (no MCP); omit the name to list them |
+| `forge skill --install <agent>` | Install `SKILL.md` for Claude Code, Codex, OpenCode, or Antigravity (omit to print) |
 | `forge serve` | Run the API and dashboard on `127.0.0.1:8420` |
+| `forge runners build --with-postgres` | Build Python/Node + Rust runner containers and pull `postgres:16` |
 | `forge doctor` | Check Docker, toolchains and the database |
 | `forge mission` / `forge review --due` | Today's plan / due reviews |
 | `forge project add <path>` | Import a Git repo read-only to learn from your own code |
@@ -95,7 +108,15 @@ More in the [threat model](docs/security/threat_model.md).
 
 ## Development
 
+Install from source for local development:
+
 ```bash
+git clone https://github.com/simoncao2000/FORGE.git && cd FORGE
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.lock
+.venv/bin/pip install -e . --no-deps
+cd apps/web && pnpm install --frozen-lockfile && pnpm build && cd ../..
+
 PYTHONPATH=services/core .venv/bin/pytest -q
 pnpm -C apps/web typecheck && pnpm -C apps/web test --run && pnpm -C apps/web build
 ```

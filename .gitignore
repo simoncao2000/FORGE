@@ -29,3 +29,9 @@ apps/web/coverage/
 # OS
 .DS_Store
 Thumbs.db
+
+# Staged release bundle & build artifacts
+dist/
+build/
+services/core/forge_core/web_dist/
+services/core/forge_core/bundled/

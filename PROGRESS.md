@@ -45,6 +45,13 @@ Pinned Runner Images Built/Verified:
 - Fixed narrow-viewport (320px) Evidence Limitations text overflow (`cbbbb97`).
 - Not built: command palette (`⌘K`), project import/approval/handoff UI (agent-driven now).
 
+## Packaging, One-Line Installers & Release (v1.2.0)
+- [x] Self-contained wheel packaging (`pyproject.toml`, `scripts/build_release.py`, `config.py` fallbacks): bundles SQL migrations, pre-built `apps/web/dist/`, `skills/forge/SKILL.md`, runner Dockerfiles, and `content/fixtures/` inside `forge_core`
+- [x] Zero-clone CLI setup commands: `forge --version`, `forge skill --install <agent>`, `forge runners build --with-postgres`
+- [x] Cross-platform one-line installers (`scripts/install.sh`, `scripts/install.ps1`) with SHA-256 verification and `uv`/`pipx`/venv support
+- [x] Automated tag-driven GitHub Release pipeline (`.github/workflows/release.yml`) and unit coverage (`tests/unit/test_packaging_and_setup.py`)
+- [x] Updated `README.md`, `docs/agents/SETUP.md`, and `CHANGELOG.md` for `v1.2.0`
+
 ## Blocked / Environment Notes
 - All 32 conformance gates (`A01`–`A32`) run locally with zero external API keys required when Docker + pinned runner images are present.
 - Windows runtime execution was not tested on a native Windows host (path handling uses `pathlib.Path` + `PurePosixPath` cross-platform helpers).

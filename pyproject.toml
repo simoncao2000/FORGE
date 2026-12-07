@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "forge-mentor"
-version = "1.1.0"
-description = "FORGE — Adaptive Engineering Mentor (v1)"
+version = "1.2.0"
+description = "FORGE — Local-first deterministic learning engine for AI coding agents"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -59,6 +59,18 @@ forge = "forge_core.cli.main:main"
 [tool.setuptools.packages.find]
 where = ["services/core"]
 include = ["forge_core*"]
+
+[tool.setuptools.package-data]
+forge_core = [
+    "storage/migrations/*.sql",
+    "web_dist/*",
+    "web_dist/assets/*",
+    "web_dist/**/*",
+    "bundled/*",
+    "bundled/docker/*",
+    "bundled/fixtures/*",
+    "bundled/**/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    name: Build Wheel, Smoke-Test & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Test and build web dashboard
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test --run
+          pnpm build
+
+      - name: Build self-contained release wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python scripts/build_release.py --skip-web-build --sdist
+
+      - name: Smoke-test installed wheel outside repository checkout
+        run: |
+          WHEEL_PATH="$(ls -1 dist/*.whl | head -n 1)"
+          python -m venv /tmp/forge-smoke
+          /tmp/forge-smoke/bin/python -m pip install --upgrade pip
+          /tmp/forge-smoke/bin/python -m pip install "$WHEEL_PATH"
+          EXPECTED_VER="$(echo "${GITHUB_REF_NAME}" | sed 's/^v//')"
+          (
+            cd /tmp
+            export FORGE_HOME=/tmp/forge-smoke-home
+            rm -rf "$FORGE_HOME"
+            /tmp/forge-smoke/bin/forge --version
+            /tmp/forge-smoke/bin/forge init
+            /tmp/forge-smoke/bin/forge doctor --json
+            /tmp/forge-smoke/bin/forge skill >/dev/null
+            /tmp/forge-smoke/bin/forge tool >/dev/null
+            /tmp/forge-smoke/bin/python - "$EXPECTED_VER" <<'PY'
+          import sys
+          from fastapi.testclient import TestClient
+          from forge_core import __version__
+          from forge_core.api.app import create_app
+          from forge_core.services import ForgeService
+
+          expected = sys.argv[1]
+          if expected.startswith("v") or "." in expected:
+              assert __version__ == expected, f"version mismatch: {__version__} != {expected}"
+          client = TestClient(create_app(ForgeService(forge_home="/tmp/forge-smoke-home")))
+          root = client.get("/")
+          assert root.status_code == 200, root.status_code
+          assert "<!doctype html>" in root.text.lower()
+          health = client.get("/api/v1/health").json()
+          assert health["version"] == __version__, health
+          print("Wheel HTTP & CLI smoke test passed for", __version__)
+          PY
+          )
+
+      - name: Prepare release notes from CHANGELOG.md
+        id: notes
+        run: |
+          python - "${GITHUB_REF_NAME}" <<'PY'
+          import pathlib, re, sys
+
+          tag = sys.argv[1]
+          ver = tag.lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          out = pathlib.Path("/tmp/release_notes.md")
+          if m:
+              body = m.group(1).strip()
+              install_block = (
+                  "\n\n### Quick Install\n\n"
+                  "```bash\n"
+                  "curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.sh | sh\n"
+                  "```\n\n"
+                  "Windows (PowerShell):\n\n"
+                  "```powershell\n"
+                  "irm https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.ps1 | iex\n"
+                  "```\n"
+              )
+              out.write_text(f"## FORGE {tag}\n\n{body}{install_block}", encoding="utf-8")
+          else:
+              out.write_text("", encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --latest
+          elif [ -s /tmp/release_notes.md ]; then
+            gh release create "$TAG" dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt \
+              --title "FORGE $TAG" --notes-file /tmp/release_notes.md --latest
+          else
+            gh release create "$TAG" dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt \
+              --title "FORGE $TAG" --generate-notes --latest
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-dist
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI (Optional)
+    needs: release
+    if: vars.ENABLE_PYPI_PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/forge-mentor
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: forge-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

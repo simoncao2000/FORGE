@@ -23,7 +23,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel
 
-from forge_core.config import RunnerConfig, resolve_repo_root
+from forge_core.config import RunnerConfig, resolve_fixtures_dir, resolve_repo_root
 from forge_core.domain.models import ContentOrigin, Run, RunOutcome, VerificationKind
 from forge_core.errors import SecurityError, ValidationError
 from forge_core.learning.graph import CurriculumExercise
@@ -820,6 +820,7 @@ class TrustedTestController:
         if self.fixtures_dir is not None:
             candidates.append(self.fixtures_dir / "sample.pdf")
         candidates.append(resolve_repo_root() / "content" / "fixtures" / "sample.pdf")
+        candidates.append(resolve_fixtures_dir() / "sample.pdf")
         for candidate in candidates:
             if candidate.is_file() and not candidate.is_symlink():
                 return candidate.resolve()

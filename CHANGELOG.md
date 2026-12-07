@@ -2,9 +2,11 @@
 
 All notable changes to FORGE are documented in this file.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-07
 
 ### Added
+- **Zero-clone packaging & one-line installers:** `scripts/build_release.py` builds a self-contained wheel (`forge-mentor`) bundling SQL migrations, the built `apps/web` dashboard (`web_dist/`), `SKILL.md`, runner Dockerfiles (`docker/`), and test fixtures (`content/fixtures/`). Added `scripts/install.sh` (macOS/Linux) and `scripts/install.ps1` (Windows) with SHA-256 verification and `uv`/`pipx`/venv support, plus `.github/workflows/release.yml` to build, smoke-test outside the repo, and publish tagged GitHub Releases.
+- **User setup CLI commands:** added `forge --version`, `forge skill [--install claude-code|codex|opencode|antigravity | --out PATH]`, and `forge runners build [--with-postgres] [--no-cache] [--manifest PATH]` so installed users never need to clone the repository.
 - **Dashboard rebuild ("quiet ledger"):** new agent-first web UI on pinned Astryx (`@astryxdesign/core` 0.7.19, `@stylexjs/stylex` 0.19.2) behind `apps/web/src/ui/`. Views: Overview, Activity (live-polling timeline), Skill map (prerequisite DAG plus outline), Mastery & gaps, Reviews (month calendar), Projects with session history, Evidence with portfolio export, Settings. Light/dark themes, keyboard shortcuts, empty states with copyable agent prompts. Unassessed skills show as unassessed, never 0%.
 - **Agent-authored curriculum (empty by default):** New installs start with `0` skills and `0` exercises; SQLite is the sole curriculum store ([ADR-004](docs/decisions/004-agent-authored-curriculum.md), migration `004_agent_authored_curriculum.sql`).
 - **Curriculum authoring tools (`forge mcp` / `forge tool`, 31 tools total):** `forge_upsert_skill`, `forge_add_prerequisite`, `forge_remove_prerequisite`, `forge_create_exercise` (quarantined via `validate_exercise_quarantine`, hash-frozen tests, immutable once attempts exist, superseding versions), `forge_set_learning_objectives`, `forge_list_activity`, and `forge_list_sessions`.

@@ -44,6 +44,61 @@ def resolve_repo_root() -> Path:
     return Path.cwd().resolve()
 
 
+def package_root() -> Path:
+    """Return the installed forge_core package directory."""
+    return Path(__file__).resolve().parent
+
+
+def resolve_bundled_dir() -> Path:
+    """Return the directory holding bundled non-Python assets inside the wheel."""
+    return package_root() / "bundled"
+
+
+def resolve_web_dist_dir(repo_root: Path | None = None) -> Path | None:
+    """Locate the built web dashboard, checking repo checkout first, then packaged assets."""
+    root = repo_root or resolve_repo_root()
+    repo_dist = (root / "apps" / "web" / "dist").resolve()
+    if (repo_dist / "index.html").is_file():
+        return repo_dist
+    pkg_dist = (package_root() / "web_dist").resolve()
+    if (pkg_dist / "index.html").is_file():
+        return pkg_dist
+    return None
+
+
+def resolve_fixtures_dir(repo_root: Path | None = None) -> Path:
+    """Locate fixture files, checking repo checkout first, then packaged assets."""
+    root = repo_root or resolve_repo_root()
+    repo_fixtures = (root / "content" / "fixtures").resolve()
+    if repo_fixtures.is_dir():
+        return repo_fixtures
+    return (resolve_bundled_dir() / "fixtures").resolve()
+
+
+def resolve_skill_path(repo_root: Path | None = None) -> Path | None:
+    """Locate the portable SKILL.md, checking repo checkout first, then packaged assets."""
+    root = repo_root or resolve_repo_root()
+    repo_skill = (root / "skills" / "forge" / "SKILL.md").resolve()
+    if repo_skill.is_file():
+        return repo_skill
+    pkg_skill = (resolve_bundled_dir() / "SKILL.md").resolve()
+    if pkg_skill.is_file():
+        return pkg_skill
+    return None
+
+
+def resolve_docker_dir(repo_root: Path | None = None) -> Path | None:
+    """Locate runner Dockerfiles, checking repo checkout first, then packaged assets."""
+    root = repo_root or resolve_repo_root()
+    repo_docker = (root / "docker").resolve()
+    if (repo_docker / "Dockerfile.polyglot").is_file():
+        return repo_docker
+    pkg_docker = (resolve_bundled_dir() / "docker").resolve()
+    if (pkg_docker / "Dockerfile.polyglot").is_file():
+        return pkg_docker
+    return None
+
+
 def _check_no_embedded_secrets(data: Any, prefix: str = "") -> None:
     if isinstance(data, dict):
         for key, value in data.items():

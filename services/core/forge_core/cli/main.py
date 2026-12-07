@@ -11,10 +11,12 @@ import sys
 import tempfile
 import typing
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args, get_origin
 
-from forge_core.config import resolve_repo_root
+from forge_core import __version__
+from forge_core.config import resolve_docker_dir, resolve_repo_root, resolve_skill_path
 from forge_core.errors import ForgeError
 from forge_core.runner.isolation import check_isolation
 from forge_core.services import ForgeService
@@ -211,6 +213,7 @@ def _run_verify(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="forge", description="FORGE — Adaptive Engineering Mentor CLI")
+    parser.add_argument("--version", action="version", version=f"forge {__version__}")
     parser.add_argument("--home", type=Path, default=None, help="Override FORGE_HOME data directory.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -308,7 +311,139 @@ def build_parser() -> argparse.ArgumentParser:
     tool_p.add_argument("name", nargs="?", default=None, help="Tool name, e.g. forge_get_mission.")
     tool_p.add_argument("args", nargs="*", metavar="key=value", help="Tool arguments; values parse as JSON if valid.")
 
+    skill_p = subparsers.add_parser("skill", help="Print or install the portable FORGE agent skill (SKILL.md).")
+    skill_target = skill_p.add_mutually_exclusive_group()
+    skill_target.add_argument(
+        "--install",
+        choices=("claude-code", "codex", "opencode", "antigravity"),
+        default=None,
+        help="Install SKILL.md into the given agent's local skills directory.",
+    )
+    skill_target.add_argument("--out", type=Path, default=None, help="Write SKILL.md to a custom destination path.")
+
+    runners_p = subparsers.add_parser("runners", help="Manage isolated Docker runner images.")
+    runners_sub = runners_p.add_subparsers(dest="runners_cmd", required=True)
+    runners_build = runners_sub.add_parser("build", help="Build pinned Python/Node and Rust runner images.")
+    runners_build.add_argument("--no-cache", action="store_true", help="Pass --no-cache to docker build.")
+    runners_build.add_argument("--with-postgres", action="store_true", help="Also pull postgres:16 for RLS labs.")
+    runners_build.add_argument("--manifest", type=Path, default=None, help="Optional JSON path to record image digests.")
+
     return parser
+
+
+_SKILL_AGENT_PATHS: dict[str, tuple[str, ...]] = {
+    "claude-code": (".claude", "skills", "forge", "SKILL.md"),
+    "codex": (".codex", "skills", "forge", "SKILL.md"),
+    "opencode": (".config", "opencode", "skills", "forge", "SKILL.md"),
+    "antigravity": (".gemini", "antigravity", "skills", "forge", "SKILL.md"),
+}
+
+
+def _run_skill(args: argparse.Namespace) -> int:
+    skill_path = resolve_skill_path()
+    if skill_path is None:
+        print("FORGE SKILL.md could not be located in this checkout or installed package.", file=sys.stderr)
+        return 1
+    content = skill_path.read_text(encoding="utf-8")
+    if args.install is not None:
+        dest = Path.home().joinpath(*_SKILL_AGENT_PATHS[args.install])
+        _atomic_write_text(dest, content)
+        _print_json({"installed": str(dest), "agent": args.install})
+        return 0
+    if args.out is not None:
+        dest = args.out.expanduser().resolve()
+        _atomic_write_text(dest, content)
+        _print_json({"installed": str(dest), "agent": None})
+        return 0
+    sys.stdout.write(content)
+    if not content.endswith("\n"):
+        sys.stdout.write("\n")
+    return 0
+
+
+def _inspect_docker_image(tag: str) -> dict[str, Any]:
+    proc = subprocess.run(
+        ["docker", "image", "inspect", tag, "--format", "{{json .}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Failed to inspect built image {tag}: {proc.stderr.strip() or proc.stdout.strip()}")
+    data = json.loads(proc.stdout)
+    repo_digests = data.get("RepoDigests") or []
+    image_id = str(data.get("Id", ""))
+    return {
+        "tag": tag,
+        "id": image_id,
+        "repo_digests": repo_digests,
+        "digest": repo_digests[0] if repo_digests else image_id,
+        "architecture": data.get("Architecture", ""),
+        "os": data.get("Os", ""),
+        "created": data.get("Created", ""),
+    }
+
+
+def _run_runners_build(args: argparse.Namespace) -> int:
+    docker_dir = resolve_docker_dir()
+    if docker_dir is None:
+        print("Runner Dockerfiles could not be located in this checkout or installed package.", file=sys.stderr)
+        return 1
+    if shutil.which("docker") is None:
+        print("Docker CLI not found on PATH.", file=sys.stderr)
+        return 1
+    info_proc = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True, text=True)
+    if info_proc.returncode != 0:
+        detail = info_proc.stderr.strip() or info_proc.stdout.strip()
+        print(f"Docker daemon is unreachable: {detail}", file=sys.stderr)
+        return 1
+
+    images = (
+        ("forge-runner-polyglot:v1", docker_dir / "Dockerfile.polyglot"),
+        ("forge-runner-rust:v1", docker_dir / "Dockerfile.rust"),
+    )
+    records: dict[str, Any] = {}
+    with tempfile.TemporaryDirectory(prefix="forge-docker-ctx-") as empty_ctx:
+        for tag, dockerfile in images:
+            if not dockerfile.is_file():
+                print(f"Missing Dockerfile: {dockerfile}", file=sys.stderr)
+                return 1
+            cmd = ["docker", "build", "-f", str(dockerfile), "-t", tag]
+            if args.no_cache:
+                cmd.append("--no-cache")
+            cmd.append(empty_ctx)
+            print(f"[forge runners] Building {tag} from {dockerfile.name}...", file=sys.stderr, flush=True)
+            proc = subprocess.run(cmd, stdout=sys.stderr, check=False)
+            if proc.returncode != 0:
+                print(f"docker build failed for {tag} (exit code {proc.returncode}).", file=sys.stderr)
+                return 1
+            records[tag] = _inspect_docker_image(tag)
+
+    if args.with_postgres:
+        print("[forge runners] Pulling postgres:16...", file=sys.stderr, flush=True)
+        pull_proc = subprocess.run(["docker", "pull", "postgres:16"], stdout=sys.stderr, check=False)
+        if pull_proc.returncode != 0:
+            print(f"docker pull postgres:16 failed (exit code {pull_proc.returncode}).", file=sys.stderr)
+            return 1
+
+    pg_proc = subprocess.run(
+        ["docker", "image", "inspect", "postgres:16", "--format", "{{json .}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if pg_proc.returncode == 0:
+        records["postgres:16"] = _inspect_docker_image("postgres:16")
+
+    manifest = {
+        "built_at": datetime.now(UTC).isoformat(),
+        "docker_version": info_proc.stdout.strip(),
+        "images": records,
+    }
+    if args.manifest is not None:
+        _atomic_write_text(args.manifest.expanduser().resolve(), json.dumps(manifest, indent=2) + "\n")
+    _print_json(manifest)
+    return 0
 
 
 def _is_string_param(annotation: object) -> bool:
@@ -382,6 +517,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "tool":
             return _run_tool(args)
+        if args.command == "skill":
+            return _run_skill(args)
+        if args.command == "runners" and args.runners_cmd == "build":
+            return _run_runners_build(args)
 
         svc = ForgeService(forge_home=args.home)
 

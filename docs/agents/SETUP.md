@@ -2,7 +2,19 @@
 
 FORGE runs as a local stdio MCP server: `forge mcp`. New installs start empty (`0` skills, `0` exercises). Your agent diagnoses goals, authors skills, prerequisites, exercises, and learning objectives through FORGE tools, and teaches; FORGE validates and stores progress, hints, evidence, mastery, and reviews in `FORGE_HOME` (default `~/.forge`; `%LOCALAPPDATA%\forge` on Windows). FORGE has no built-in LLM integration, so it needs no model credentials or configuration.
 
-One-time prerequisites:
+One-time install (macOS / Linux):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/simoncao2000/FORGE/main/scripts/install.ps1 | iex
+```
+
+Or from a local source checkout:
 
 ```bash
 cd /path/to/forge
@@ -12,16 +24,16 @@ python3 -m venv .venv
 .venv/bin/forge init
 ```
 
-Below, `FORGE` means the absolute path to `.venv/bin/forge` (for example `/Users/me/forge/.venv/bin/forge`; on Windows `C:\forge\.venv\Scripts\forge.exe`). Set `FORGE_HOME` in the server environment only if you want a non-default data directory.
+Below, `FORGE` means the absolute path to your `forge` binary (`$(command -v forge)` after the one-line install, or `/Users/me/forge/.venv/bin/forge` / `C:\forge\.venv\Scripts\forge.exe` from source). Set `FORGE_HOME` in the server environment only if you want a non-default data directory.
 
-Then give the agent the portable skill at [`skills/forge/SKILL.md`](../../skills/forge/SKILL.md).
+Then install the portable skill (`forge skill --install <agent>` copies [`skills/forge/SKILL.md`](../../skills/forge/SKILL.md) automatically):
 
 ## Claude Code — verified locally
 
 ```bash
 claude mcp add --scope user forge -- FORGE mcp
 claude mcp list                      # expect: forge: ... - ✔ Connected
-mkdir -p ~/.claude/skills/forge && cp skills/forge/SKILL.md ~/.claude/skills/forge/SKILL.md
+forge skill --install claude-code
 ```
 
 Verified with Claude Code 2.1.336: `claude mcp add --scope local` in a temporary directory, `claude mcp list` reported `✔ Connected`, then the entry was removed.

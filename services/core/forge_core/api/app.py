@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from forge_core import __version__
 from forge_core.api.routes import router
+from forge_core.config import resolve_web_dist_dir
 from forge_core.errors import ForgeError, SecurityError
 from forge_core.services import ForgeService
 
@@ -132,10 +133,10 @@ def create_app(
     dist_dir = (
         Path(static_dist_dir).resolve()
         if static_dist_dir is not None
-        else (svc.repo_root / "apps" / "web" / "dist").resolve()
+        else resolve_web_dist_dir(svc.repo_root)
     )
-    index_html = dist_dir / "index.html"
-    if dist_dir.is_dir() and index_html.is_file():
+    if dist_dir is not None and dist_dir.is_dir() and (dist_dir / "index.html").is_file():
+        index_html = dist_dir / "index.html"
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def serve_spa(full_path: str) -> Response:

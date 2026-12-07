@@ -25,6 +25,7 @@ from forge_core.config import (
     default_config_path,
     get_forge_home,
     load_config,
+    resolve_fixtures_dir,
     resolve_repo_root,
     save_config,
 )
@@ -324,7 +325,7 @@ class ForgeService:
         self.scheduler = Scheduler(self.config)
         self.postgres_runner = PostgresRLSRunner()
         self.controller = TrustedTestController(
-            fixtures_dir=self.repo_root / "content" / "fixtures",
+            fixtures_dir=resolve_fixtures_dir(self.repo_root),
             postgres_runner=self.postgres_runner,
         )
 
@@ -474,7 +475,7 @@ class ForgeService:
             if missing_imgs:
                 unavailable.append(f"runner_images:{','.join(missing_imgs)}")
                 remediation.append(
-                    "Build or pull missing runner images: python scripts/setup_runners.py (and docker pull postgres:16)."
+                    "Build or pull missing runner images: forge runners build --with-postgres"
                 )
 
         overall_ok = fts5_ok and writable and isolation.available and all(isolation.images_ready.values())

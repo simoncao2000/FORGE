@@ -253,7 +253,12 @@ def test_postgres_rls_rejects_schema_move_view_and_role_escalation() -> None:
     )
     ws2 = c.prepare(ex_pg, {"policy.sql": rename_view_bypass})
     run2 = c.run(ws2, ex_pg, attempt_id="r6-pg-rename-bypass", config=cfg)
-    assert run2.outcome == RunOutcome.FAILED_ASSERTIONS, (run2.outcome, run2.exit_reason, run2.stderr_excerpt)
+    # Round 8: CREATE on public is revoked from forge_learner, so view cheats are denied outright.
+    assert run2.outcome in (RunOutcome.FAILED_ASSERTIONS, RunOutcome.RUNTIME_ERROR), (
+        run2.outcome,
+        run2.exit_reason,
+        run2.stderr_excerpt,
+    )
 
     # 3. Granting BYPASSRLS to a non-owner role must fail.
     role_bypass = (

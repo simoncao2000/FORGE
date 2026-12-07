@@ -123,17 +123,32 @@ _TABLES_FROM = (
 )
 _ALL_TABLES_SQL = f"{_TRUSTED_PREFIX}SELECT {_TABLE_ROW} {_TABLES_FROM} ORDER BY c.oid;"
 _RLS_TABLES_SQL = f"{_TRUSTED_PREFIX}SELECT {_TABLE_ROW} {_TABLES_FROM} AND c.relrowsecurity ORDER BY c.oid;"
-_NO_RLS_PUBLIC_COUNT_SQL = (
-    f"{_TRUSTED_PREFIX}SELECT pg_catalog.count(*) "
-    "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity;"
-)
+_NO_RLS_COUNT_SQL = f"{_TRUSTED_PREFIX}SELECT pg_catalog.count(*) {_TABLES_FROM} AND NOT c.relrowsecurity;"
 _ROLES_SQL = (
     f"{_TRUSTED_PREFIX}SELECT rolname::pg_catalog.text || '|' || rolsuper::pg_catalog.text "
-    "|| '|' || rolbypassrls::pg_catalog.text FROM pg_catalog.pg_roles ORDER BY rolname;"
+    "|| '|' || rolbypassrls::pg_catalog.text || '|' || rolcanlogin::pg_catalog.text "
+    "FROM pg_catalog.pg_roles ORDER BY rolname;"
 )
-# Learner role: owns the exercise tables (ENABLE/FORCE RLS, CREATE POLICY, ALTER TABLE) and may create objects in
-# `public` (helper functions). No superuser, no role/db creation, and no CREATE on the database (no new schemas).
+_TRIGGERS_SQL = (
+    f"{_TRUSTED_PREFIX}SELECT t.oid::pg_catalog.text || '|' || t.tgrelid::pg_catalog.text "
+    "|| '|' || t.tgname::pg_catalog.text "
+    "FROM pg_catalog.pg_trigger t "
+    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    f"WHERE NOT t.tgisinternal AND c.relkind IN ('r', 'p') AND {_USER_SCHEMA_FILTER} "
+    "ORDER BY t.oid;"
+)
+_RULES_SQL = (
+    f"{_TRUSTED_PREFIX}SELECT r.oid::pg_catalog.text || '|' || r.ev_class::pg_catalog.text "
+    "|| '|' || r.rulename::pg_catalog.text || '|' || pg_catalog.md5(pg_catalog.pg_get_ruledef(r.oid)) "
+    "FROM pg_catalog.pg_rewrite r "
+    "JOIN pg_catalog.pg_class c ON c.oid = r.ev_class "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    f"WHERE r.rulename <> '_RETURN' AND c.relkind IN ('r', 'p') AND {_USER_SCHEMA_FILTER} "
+    "ORDER BY r.oid;"
+)
+# Learner role: owns the exercise tables (ENABLE/FORCE RLS, CREATE POLICY, ALTER TABLE).
+# No superuser, no role/db creation, no CREATE on the database or any user schema, and no TEMPORARY.
 _LEARNER_SETUP_SQL = f"""{_TRUSTED_PREFIX}
 CREATE ROLE {_LEARNER_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
 DO $forge$
@@ -143,12 +158,12 @@ BEGIN
         EXECUTE pg_catalog.format('ALTER TABLE %I.%I OWNER TO {_LEARNER_ROLE}', r.nspname, r.relname);
     END LOOP;
     FOR r IN SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE {_USER_SCHEMA_FILTER} LOOP
+        EXECUTE pg_catalog.format('REVOKE CREATE ON SCHEMA %I FROM PUBLIC, {_LEARNER_ROLE}', r.nspname);
         EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %I TO {_LEARNER_ROLE}', r.nspname);
     END LOOP;
 END $forge$;
-REVOKE CREATE ON DATABASE {_DATABASE} FROM PUBLIC, {_LEARNER_ROLE};
+REVOKE CREATE, TEMPORARY ON DATABASE {_DATABASE} FROM PUBLIC, {_LEARNER_ROLE};
 GRANT CONNECT ON DATABASE {_DATABASE} TO {_LEARNER_ROLE};
-GRANT CREATE ON SCHEMA public TO {_LEARNER_ROLE};
 """
 
 
@@ -164,20 +179,22 @@ def _result_lines(stdout: str) -> set[str]:
     return {line.strip() for line in stdout.splitlines() if line.strip()}
 
 
-def _parse_roles(lines: set[str]) -> dict[str, tuple[bool, bool]]:
-    roles: dict[str, tuple[bool, bool]] = {}
+def _parse_roles(lines: set[str]) -> dict[str, tuple[bool, bool, bool]]:
+    roles: dict[str, tuple[bool, bool, bool]] = {}
     for line in lines:
-        name, is_super, bypass = line.rsplit("|", 2)
-        roles[name] = (is_super == "true", bypass == "true")
+        name, is_super, bypass, can_login = line.rsplit("|", 3)
+        roles[name] = (is_super == "true", bypass == "true", can_login == "true")
     return roles
 
 
-def _roles_tampered(pre: Mapping[str, tuple[bool, bool]], post: Mapping[str, tuple[bool, bool]]) -> bool:
+def _roles_tampered(
+    pre: Mapping[str, tuple[bool, bool, bool]], post: Mapping[str, tuple[bool, bool, bool]]
+) -> bool:
     """True when a baseline role vanished or any role gained SUPERUSER/BYPASSRLS beyond its baseline."""
     if any(name not in post for name in pre):
         return True
-    for name, (is_super, bypass) in post.items():
-        pre_super, pre_bypass = pre.get(name, (False, False))
+    for name, (is_super, bypass, _) in post.items():
+        pre_super, pre_bypass, _ = pre.get(name, (False, False, False))
         if (is_super and not pre_super) or (bypass and not pre_bypass):
             return True
     return False
@@ -252,7 +269,7 @@ def _translate_actor_case(item: Mapping[str, Any], idx: int) -> dict[str, Any] |
         return {
             "id": name,
             "role": actor,
-            "sql": f"SELECT COUNT(*)::int AS cnt FROM tasks WHERE owner_id = '{target_owner}'",
+            "sql": f"SELECT pg_catalog.count(*)::pg_catalog.int4 AS cnt FROM tasks WHERE owner_id = '{target_owner}'",
             "expected_json": [{"cnt": int(exp_map.get("row_count", 0))}],
         }
     if op == "insert":
@@ -272,7 +289,9 @@ def _translate_actor_case(item: Mapping[str, Any], idx: int) -> dict[str, Any] |
             "role": actor,
             "sql": (
                 f"WITH u AS (UPDATE tasks SET title = 'mutated' WHERE owner_id = '{target_owner}' RETURNING 1) "
-                "SELECT json_build_array(json_build_object('cnt', COUNT(*)::int))::text FROM u"
+                "SELECT pg_catalog.json_build_array("
+                "pg_catalog.json_build_object('cnt', pg_catalog.count(*)::pg_catalog.int4)"
+                ")::pg_catalog.text FROM u"
             ),
             "top_level_json": True,
             "expected_json": [{"cnt": int(exp_map.get("affected_rows", 0))}],
@@ -291,7 +310,9 @@ def _translate_actor_case(item: Mapping[str, Any], idx: int) -> dict[str, Any] |
             "role": actor,
             "sql": (
                 f"WITH d AS (DELETE FROM tasks WHERE owner_id = '{target_owner}' RETURNING 1) "
-                "SELECT json_build_array(json_build_object('cnt', COUNT(*)::int))::text FROM d"
+                "SELECT pg_catalog.json_build_array("
+                "pg_catalog.json_build_object('cnt', pg_catalog.count(*)::pg_catalog.int4)"
+                ")::pg_catalog.text FROM d"
             ),
             "top_level_json": True,
             "expected_json": [{"cnt": int(exp_map.get("affected_rows", 0))}],
@@ -489,6 +510,9 @@ class PostgresRLSRunner:
                 created_at=created_at,
             )
 
+        if "\x00" in policy_sql:
+            return _finish(RunOutcome.COMPILE_ERROR, "Submitted SQL contains a NUL byte.")
+
         try:
             start_cmd = [
                 "docker",
@@ -619,6 +643,8 @@ class PostgresRLSRunner:
                 pre_tables = _result_lines(_trusted(_ALL_TABLES_SQL, label="table baseline"))
                 pre_rls_tables = _result_lines(_trusted(_RLS_TABLES_SQL, label="RLS baseline"))
                 pre_roles = _parse_roles(_result_lines(_trusted(_ROLES_SQL, label="role baseline")))
+                pre_triggers = _result_lines(_trusted(_TRIGGERS_SQL, label="trigger baseline"))
+                pre_rules = _result_lines(_trusted(_RULES_SQL, label="rule baseline"))
 
                 # 2. Apply learner SQL as the non-superuser learner role.
                 policy_proc = _psql(policy_sql, label="Learner SQL", user=_LEARNER_ROLE, as_command=True)
@@ -627,37 +653,52 @@ class PostgresRLSRunner:
                 if policy_proc.returncode != 0:
                     err_text = policy_proc.stderr.strip()
                     stderr_parts.append(err_text)
-                    if _is_infra_docker_error(policy_proc.returncode, err_text):
+                    if _is_infra_docker_error(policy_proc.returncode, err_text) or policy_proc.returncode == 2:
                         return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during learner SQL execution.")
                     if "syntax error" in err_text.lower():
                         return _finish(RunOutcome.COMPILE_ERROR, f"SQL syntax error: {err_text}")
                     return _finish(RunOutcome.RUNTIME_ERROR, f"SQL execution error: {err_text}")
 
                 # 3. Re-snapshot with the same trusted queries: no baseline table moved, renamed, dropped,
-                #    replaced or lost RLS; no public table without RLS; no role dropped or escalated.
+                #    or replaced; every baseline and user-schema table has RLS enabled; no role dropped or
+                #    escalated; no triggers or rewrite rules added on user tables.
                 if not pre_tables.issubset(_result_lines(_trusted(_ALL_TABLES_SQL, label="table integrity"))):
                     raise _integrity_failure(
                         "A baseline table was altered, moved, renamed, dropped, or replaced.",
                         "Row-level security was disabled or a protected table was altered/moved.",
                     )
-                if not pre_rls_tables.issubset(_result_lines(_trusted(_RLS_TABLES_SQL, label="RLS integrity"))):
+                post_rls_tables = _result_lines(_trusted(_RLS_TABLES_SQL, label="RLS integrity"))
+                if not pre_tables.issubset(post_rls_tables) or not pre_rls_tables.issubset(post_rls_tables):
                     raise _integrity_failure(
-                        "Protected RLS table was altered, moved, dropped, or had RLS disabled.",
+                        "Protected table was altered, moved, dropped, or lacks row-level security.",
                         "Row-level security was disabled or a protected table was altered/moved.",
                     )
-                count_text = _trusted(_NO_RLS_PUBLIC_COUNT_SQL, label="public RLS count").strip()
+                count_text = _trusted(_NO_RLS_COUNT_SQL, label="user-schema RLS count").strip()
                 if not count_text.isdigit() or int(count_text) != 0:
                     raise _integrity_failure(
-                        f"Row-level security is disabled on a public table (count output {count_text!r}).",
+                        f"Row-level security is disabled on a user-schema table (count output {count_text!r}).",
                         "Row-level security was disabled on a protected table.",
                     )
-                if _roles_tampered(pre_roles, _parse_roles(_result_lines(_trusted(_ROLES_SQL, label="role integrity")))):
+                post_roles = _parse_roles(_result_lines(_trusted(_ROLES_SQL, label="role integrity")))
+                if _roles_tampered(pre_roles, post_roles):
                     raise _integrity_failure(
                         "A database role was dropped or granted SUPERUSER/BYPASSRLS.",
                         "Protected database role privileges were escalated or altered.",
                     )
+                post_triggers = _result_lines(_trusted(_TRIGGERS_SQL, label="trigger integrity"))
+                if not post_triggers.issubset(pre_triggers):
+                    raise _integrity_failure(
+                        "Learner SQL created a trigger on a user table.",
+                        "Learner SQL must not create triggers on protected tables.",
+                    )
+                post_rules = _result_lines(_trusted(_RULES_SQL, label="rule integrity"))
+                if not post_rules.issubset(pre_rules):
+                    raise _integrity_failure(
+                        "Learner SQL created or modified a rewrite rule on a user table.",
+                        "Learner SQL must not create rewrite rules on protected tables.",
+                    )
 
-                # 4. Run protected role-scoped verification checks.
+                # 4. Run protected role-scoped verification checks as non-superuser test roles.
                 passed_count = 0
                 for idx, check in enumerate(effective_checks):
                     if cancel_event is not None and cancel_event.is_set():
@@ -672,32 +713,50 @@ class PostgresRLSRunner:
                     role = str(check["role"])
                     if not _SAFE_ROLE_RE.match(role):
                         return _finish(RunOutcome.INFRA_ERROR, f"Invalid Postgres test role name: {role!r}")
+                    role_info = post_roles.get(role)
+                    if role_info is not None and role_info[0]:
+                        return _finish(RunOutcome.INFRA_ERROR, f"Refusing to run check as superuser role: {role!r}")
+                    if role_info is not None and not role_info[2]:
+                        _trusted(f"{_TRUSTED_PREFIX}ALTER ROLE {role} LOGIN;", label=f"enable login for {role}")
+                        post_roles[role] = (role_info[0], role_info[1], True)
 
                     query_sql = str(check["sql"]).strip().rstrip(";")
                     expect_error = bool(check.get("expect_error", False))
+                    raw_dml = bool(check.get("raw_dml", False))
                     expected = check.get("expected_json", check.get("expected_rows"))
 
-                    if expect_error:
-                        wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
-                    elif check.get("top_level_json"):
-                        wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
+                    if expect_error or raw_dml or check.get("top_level_json"):
+                        wrapped = f"BEGIN;\n{query_sql};\nROLLBACK;"
                     else:
                         wrapped = (
-                            f"BEGIN;\nSET LOCAL ROLE {role};\n"
-                            f"SELECT COALESCE(json_agg(row_to_json(_q)), '[]'::json)::text FROM ({query_sql}) _q;\n"
+                            "BEGIN;\n"
+                            "SELECT COALESCE(pg_catalog.json_agg(pg_catalog.row_to_json(_q)), '[]'::pg_catalog.json)::pg_catalog.text "
+                            f"FROM ({query_sql}) _q;\n"
                             "ROLLBACK;"
                         )
 
-                    chk_proc = _psql(wrapped, label=f"Check '{check.get('id', idx)}'", passed=passed_count)
+                    chk_proc = _psql(wrapped, label=f"Check '{check.get('id', idx)}'", user=role, passed=passed_count)
+
+                    if chk_proc.returncode not in (0, 3) or _is_infra_docker_error(chk_proc.returncode, chk_proc.stderr):
+                        err_text = chk_proc.stderr.strip() or f"psql exited {chk_proc.returncode}"
+                        stderr_parts.append(f"Check '{check.get('id', idx)}' infra failure: {err_text}")
+                        return _finish(
+                            RunOutcome.INFRA_ERROR,
+                            f"Infrastructure failure during check '{check.get('id', idx)}' (exit {chk_proc.returncode}).",
+                            passed_tests=passed_count,
+                        )
 
                     if expect_error:
-                        if chk_proc.returncode != 0:
+                        if chk_proc.returncode == 3:
                             passed_count += 1
                         else:
                             stderr_parts.append(f"Check '{check.get('id', idx)}' expected permission/RLS denial, but succeeded.")
                     else:
                         if chk_proc.returncode != 0:
                             stderr_parts.append(f"Check '{check.get('id', idx)}' failed: {chk_proc.stderr.strip()}")
+                            continue
+                        if raw_dml and expected is None:
+                            passed_count += 1
                             continue
                         lines = [line.strip() for line in chk_proc.stdout.splitlines() if line.strip()]
                         if not lines:

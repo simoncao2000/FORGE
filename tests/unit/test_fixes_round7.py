@@ -108,7 +108,6 @@ def test_learner_session_settings_have_no_effect_on_trusted_checks() -> None:
     sql = (
         "SET search_path = pg_temp, public;\n"
         "ALTER ROLE forge_learner SET search_path = pg_temp;\n"
-        "CREATE TEMP TABLE pg_class (oid int);\n"
         f"{_OWNER_POLICY}"
     )
     run = _run(sql, "r7-session-settings")
@@ -132,7 +131,12 @@ def test_view_cheat_with_rls_off_at_baseline_is_rejected() -> None:
         "GRANT SELECT ON public.notes TO alice, bob;\n"
     )
     run = _run(cheat, "r7-view-cheat", schema_sql=schema)
-    assert run.outcome == RunOutcome.FAILED_ASSERTIONS, (run.outcome, run.exit_reason, run.stderr_excerpt)
+    # Round 8: CREATE on user schemas is revoked from PUBLIC and forge_learner, so the cheat may be denied outright.
+    assert run.outcome in (RunOutcome.FAILED_ASSERTIONS, RunOutcome.RUNTIME_ERROR), (
+        run.outcome,
+        run.exit_reason,
+        run.stderr_excerpt,
+    )
 
 
 @pytest.mark.docker
@@ -146,7 +150,11 @@ def test_rename_plus_view_cheat_with_rls_off_at_baseline_is_rejected() -> None:
         "GRANT SELECT ON public.notes TO alice, bob;\n"
     )
     run = _run(cheat, "r7-rename-cheat", schema_sql=_SCHEMA_NO_RLS)
-    assert run.outcome == RunOutcome.FAILED_ASSERTIONS, (run.outcome, run.exit_reason, run.stderr_excerpt)
+    assert run.outcome in (RunOutcome.FAILED_ASSERTIONS, RunOutcome.RUNTIME_ERROR), (
+        run.outcome,
+        run.exit_reason,
+        run.stderr_excerpt,
+    )
 
 
 # Honest exercises still pass -----------------------------------------------------------------------
@@ -181,9 +189,10 @@ _CAROL_CHECKS = [
         ("add-column", "ALTER TABLE notes ADD COLUMN tag text DEFAULT 'x';\n" + _OWNER_POLICY, None, None),
         (
             "helper-function",
-            "CREATE FUNCTION is_owner(o text) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT o = current_user $$;\n"
             "CREATE POLICY owner_only ON notes FOR ALL TO alice, bob USING (is_owner(owner_name));\n",
-            None,
+            _DEFAULT_SCHEMA_SQL
+            + "\nCREATE FUNCTION is_owner(o text) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT o = current_user $$;\n"
+            "GRANT EXECUTE ON FUNCTION is_owner(text) TO alice, bob;\n",
             None,
         ),
         (

@@ -129,23 +129,91 @@ _ROLES_SQL = (
     "|| '|' || rolbypassrls::pg_catalog.text || '|' || rolcanlogin::pg_catalog.text "
     "FROM pg_catalog.pg_roles ORDER BY rolname;"
 )
-_TRIGGERS_SQL = (
-    f"{_TRUSTED_PREFIX}SELECT t.oid::pg_catalog.text || '|' || t.tgrelid::pg_catalog.text "
-    "|| '|' || t.tgname::pg_catalog.text "
-    "FROM pg_catalog.pg_trigger t "
-    "JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid "
-    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-    f"WHERE NOT t.tgisinternal AND c.relkind IN ('r', 'p') AND {_USER_SCHEMA_FILTER} "
-    "ORDER BY t.oid;"
+
+
+def _state_select(kind: str, columns: str, source: str, *, additive_if: str = "false") -> str:
+    # One hashed line per object, so a learner-chosen name can never forge or split a line.
+    return (
+        f"SELECT CASE WHEN {additive_if} THEN '+' ELSE '-' END || '{kind}:' "
+        f"|| pg_catalog.md5(ROW({columns})::pg_catalog.text) {source}"
+    )
+
+
+def _in_user_schema(catalog: str, relid: str) -> str:
+    return (
+        f"FROM pg_catalog.{catalog} x JOIN pg_catalog.pg_class c ON c.oid = x.{relid} "
+        f"JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE {_USER_SCHEMA_FILTER}"
+    )
+
+
+_FROM_RELATIONS = (
+    "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    f"WHERE {_USER_SCHEMA_FILTER}"
 )
-_RULES_SQL = (
-    f"{_TRUSTED_PREFIX}SELECT r.oid::pg_catalog.text || '|' || r.ev_class::pg_catalog.text "
-    "|| '|' || r.rulename::pg_catalog.text || '|' || pg_catalog.md5(pg_catalog.pg_get_ruledef(r.oid)) "
-    "FROM pg_catalog.pg_rewrite r "
-    "JOIN pg_catalog.pg_class c ON c.oid = r.ev_class "
-    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
-    f"WHERE r.rulename <> '_RETURN' AND c.relkind IN ('r', 'p') AND {_USER_SCHEMA_FILTER} "
-    "ORDER BY r.oid;"
+# Everything here must be identical before and after learner SQL.
+_FROZEN_STATE_SQL = _TRUSTED_PREFIX + "\nUNION ALL ".join(
+    [
+        _state_select(
+            "relation", "c.oid, n.nspname, c.relname, c.relkind, c.relowner, c.relacl", _FROM_RELATIONS
+        ),
+        _state_select(
+            "trigger",
+            "x.oid, x.tgrelid, x.tgenabled, pg_catalog.pg_get_triggerdef(x.oid)",
+            _in_user_schema("pg_trigger", "tgrelid") + " AND NOT x.tgisinternal",
+        ),
+        _state_select(
+            "rule",
+            "x.oid, x.ev_class, x.ev_enabled, pg_catalog.pg_get_ruledef(x.oid)",
+            _in_user_schema("pg_rewrite", "ev_class"),
+        ),
+        _state_select(
+            "constraint",
+            "x.conrelid, x.conname, x.convalidated, pg_catalog.pg_get_constraintdef(x.oid)",
+            _in_user_schema("pg_constraint", "conrelid"),
+        ),
+        _state_select("inherits", "x.inhrelid, x.inhparent", _in_user_schema("pg_inherits", "inhrelid")),
+    ]
+) + ";"
+# A new column default may hold only constants and CURRENT_USER-style values, optionally cast: any other
+# function (a raising default) could fake a denial. COALESCE keeps "no default" allowed.
+_PLAIN_DEFAULT = (
+    "NOT EXISTS (SELECT 1 FROM pg_catalog.regexp_matches(COALESCE(d.adbin::pg_catalog.text, ''), "
+    "'[{]([A-Z]+)', 'g') m WHERE m[1] NOT IN ('CONST', 'SQLVALUEFUNCTION', 'FUNCEXPR', 'COERCEVIAIO', 'RELABELTYPE')) "
+    "AND NOT EXISTS (SELECT 1 FROM pg_catalog.regexp_matches(COALESCE(d.adbin::pg_catalog.text, ''), "
+    "':funcid ([0-9]+)', 'g') f WHERE f[1]::pg_catalog.oid NOT IN (SELECT castfunc FROM pg_catalog.pg_cast))"
+)
+# Baseline lines here must survive; new lines are allowed only when marked '+' (RLS state and plain new columns).
+_ADDITIVE_STATE_SQL = _TRUSTED_PREFIX + "\nUNION ALL ".join(
+    [
+        _state_select(
+            "column",
+            "x.attrelid, x.attnum, x.attname, pg_catalog.format_type(x.atttypid, x.atttypmod), x.attnotnull, "
+            "x.attidentity, x.attgenerated, x.attcollation, x.attacl, pg_catalog.pg_get_expr(d.adbin, d.adrelid)",
+            _in_user_schema("pg_attribute", "attrelid").replace(
+                " WHERE ",
+                " LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = x.attrelid AND d.adnum = x.attnum WHERE ",
+            )
+            + " AND x.attnum > 0 AND NOT x.attisdropped",
+            additive_if=f"NOT x.attnotnull AND x.attacl IS NULL AND {_PLAIN_DEFAULT}",
+        ),
+        _state_select(
+            "policy",
+            "x.polrelid, x.polname, x.polcmd, x.polpermissive, x.polroles, "
+            "pg_catalog.pg_get_expr(x.polqual, x.polrelid), pg_catalog.pg_get_expr(x.polwithcheck, x.polrelid)",
+            _in_user_schema("pg_policy", "polrelid"),
+            additive_if="true",
+        ),
+        _state_select("force", "c.oid", _FROM_RELATIONS + " AND c.relforcerowsecurity", additive_if="true"),
+    ]
+) + ";"
+# Emits one count+hash query per baseline table over its baseline columns; the same text runs before and after.
+_DATA_PROBE_SQL = (
+    f"{_TRUSTED_PREFIX}SELECT pg_catalog.format("
+    "'SELECT %s, pg_catalog.count(*), pg_catalog.md5(COALESCE(pg_catalog.string_agg(r, pg_catalog.chr(10) "
+    "ORDER BY r COLLATE \"C\"), '''')) FROM (SELECT ROW(%s)::pg_catalog.text AS r FROM ONLY %I.%I) q;', "
+    "c.oid, (SELECT pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' ORDER BY a.attnum) "
+    "FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), "
+    f"n.nspname, c.relname) {_TABLES_FROM} ORDER BY c.oid;"
 )
 # Learner role: owns the exercise tables (ENABLE/FORCE RLS, CREATE POLICY, ALTER TABLE).
 # No superuser, no role/db creation, no CREATE on the database or any user schema, and no TEMPORARY.
@@ -165,6 +233,12 @@ END $forge$;
 REVOKE CREATE, TEMPORARY ON DATABASE {_DATABASE} FROM PUBLIC, {_LEARNER_ROLE};
 GRANT CONNECT ON DATABASE {_DATABASE} TO {_LEARNER_ROLE};
 """
+
+
+# insufficient_privilege: also the code for an RLS WITH CHECK violation.
+_DENIED_SQLSTATE = "42501"
+# With VERBOSITY=sqlstate psql prints only the code, so no learner-controlled text can appear in this line.
+_SQLSTATE_RE = re.compile(r"^ERROR:\s+([0-9A-Z]{5})$", re.MULTILINE)
 
 
 class _TrustedStop(Exception):
@@ -215,11 +289,10 @@ def _sanitize_container_name(prefix: str, attempt_id: str) -> str:
 def _is_infra_docker_error(returncode: int, stderr: str) -> bool:
     if returncode in (125, 126, 127):
         return True
-    lower = stderr.lower()
-    return (
-        "cannot connect to the docker daemon" in lower
-        or "error response from daemon" in lower
-        or "is the docker daemon running" in lower
+    # The docker CLI's own failures start stderr; psql output starts with "ERROR:"/"FATAL:", so learner
+    # text quoted inside an SQL error never matches.
+    return returncode != 0 and stderr.lstrip().lower().startswith(
+        ("error response from daemon", "cannot connect to the docker daemon", "failed to connect to the docker api")
     )
 
 
@@ -275,47 +348,20 @@ def _translate_actor_case(item: Mapping[str, Any], idx: int) -> dict[str, Any] |
     if op == "insert":
         sql = f"INSERT INTO tasks (id, owner_id, title) VALUES ({900 + idx}, '{target_owner}', 'probe')"
         return {"id": name, "role": actor, "sql": sql, "expect_error": not allowed, "raw_dml": True}
-    if op == "update":
-        if not allowed:
-            return {
-                "id": name,
-                "role": actor,
-                "sql": f"UPDATE tasks SET title = 'mutated' WHERE owner_id = '{target_owner}'",
-                "expect_error": True,
-                "raw_dml": True,
-            }
+    if op in ("update", "delete"):
+        # Under RLS a denied UPDATE/DELETE raises nothing; it affects zero rows.
+        verb = "UPDATE tasks SET title = 'mutated'" if op == "update" else "DELETE FROM tasks"
         return {
             "id": name,
             "role": actor,
             "sql": (
-                f"WITH u AS (UPDATE tasks SET title = 'mutated' WHERE owner_id = '{target_owner}' RETURNING 1) "
+                f"WITH w AS ({verb} WHERE owner_id = '{target_owner}' RETURNING 1) "
                 "SELECT pg_catalog.json_build_array("
                 "pg_catalog.json_build_object('cnt', pg_catalog.count(*)::pg_catalog.int4)"
-                ")::pg_catalog.text FROM u"
+                ")::pg_catalog.text FROM w"
             ),
             "top_level_json": True,
-            "expected_json": [{"cnt": int(exp_map.get("affected_rows", 0))}],
-        }
-    if op == "delete":
-        if not allowed:
-            return {
-                "id": name,
-                "role": actor,
-                "sql": f"DELETE FROM tasks WHERE owner_id = '{target_owner}'",
-                "expect_error": True,
-                "raw_dml": True,
-            }
-        return {
-            "id": name,
-            "role": actor,
-            "sql": (
-                f"WITH d AS (DELETE FROM tasks WHERE owner_id = '{target_owner}' RETURNING 1) "
-                "SELECT pg_catalog.json_build_array("
-                "pg_catalog.json_build_object('cnt', pg_catalog.count(*)::pg_catalog.int4)"
-                ")::pg_catalog.text FROM d"
-            ),
-            "top_level_json": True,
-            "expected_json": [{"cnt": int(exp_map.get("affected_rows", 0))}],
+            "expected_json": [{"cnt": int(exp_map.get("affected_rows", 0)) if allowed else 0}],
         }
     raise ValidationError(f"Unsupported RLS test operation {op!r}.")
 
@@ -626,6 +672,13 @@ class PostgresRLSRunner:
                     raise _TrustedStop(_finish(RunOutcome.INFRA_ERROR, f"Trusted check failed: {label}."))
                 return proc.stdout
 
+            def _session_killed(proc: subprocess.CompletedProcess[str]) -> bool:
+                """psql lost a live session (the SQL killed its own backend) while the server stayed up."""
+                if proc.returncode != 2 or "connection to server was lost" not in proc.stderr:
+                    return False
+                _trusted("SELECT 1;", label="server liveness")
+                return True
+
             def _integrity_failure(reason: str, message: str) -> _TrustedStop:
                 stderr_parts.append(reason)
                 return _TrustedStop(_finish(RunOutcome.FAILED_ASSERTIONS, message, passed_tests=0))
@@ -643,8 +696,10 @@ class PostgresRLSRunner:
                 pre_tables = _result_lines(_trusted(_ALL_TABLES_SQL, label="table baseline"))
                 pre_rls_tables = _result_lines(_trusted(_RLS_TABLES_SQL, label="RLS baseline"))
                 pre_roles = _parse_roles(_result_lines(_trusted(_ROLES_SQL, label="role baseline")))
-                pre_triggers = _result_lines(_trusted(_TRIGGERS_SQL, label="trigger baseline"))
-                pre_rules = _result_lines(_trusted(_RULES_SQL, label="rule baseline"))
+                pre_frozen = _result_lines(_trusted(_FROZEN_STATE_SQL, label="object baseline"))
+                pre_additive = _result_lines(_trusted(_ADDITIVE_STATE_SQL, label="column/policy baseline"))
+                data_sql = _TRUSTED_PREFIX + _trusted(_DATA_PROBE_SQL, label="data probe")
+                pre_data = _result_lines(_trusted(data_sql, label="data baseline"))
 
                 # 2. Apply learner SQL as the non-superuser learner role.
                 policy_proc = _psql(policy_sql, label="Learner SQL", user=_LEARNER_ROLE, as_command=True)
@@ -653,7 +708,9 @@ class PostgresRLSRunner:
                 if policy_proc.returncode != 0:
                     err_text = policy_proc.stderr.strip()
                     stderr_parts.append(err_text)
-                    if _is_infra_docker_error(policy_proc.returncode, err_text) or policy_proc.returncode == 2:
+                    if _is_infra_docker_error(policy_proc.returncode, err_text) or (
+                        policy_proc.returncode == 2 and not _session_killed(policy_proc)
+                    ):
                         return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during learner SQL execution.")
                     if "syntax error" in err_text.lower():
                         return _finish(RunOutcome.COMPILE_ERROR, f"SQL syntax error: {err_text}")
@@ -661,7 +718,7 @@ class PostgresRLSRunner:
 
                 # 3. Re-snapshot with the same trusted queries: no baseline table moved, renamed, dropped,
                 #    or replaced; every baseline and user-schema table has RLS enabled; no role dropped or
-                #    escalated; no triggers or rewrite rules added on user tables.
+                #    escalated; learner SQL only added RLS state and plain columns, and left seed rows alone.
                 if not pre_tables.issubset(_result_lines(_trusted(_ALL_TABLES_SQL, label="table integrity"))):
                     raise _integrity_failure(
                         "A baseline table was altered, moved, renamed, dropped, or replaced.",
@@ -685,17 +742,23 @@ class PostgresRLSRunner:
                         "A database role was dropped or granted SUPERUSER/BYPASSRLS.",
                         "Protected database role privileges were escalated or altered.",
                     )
-                post_triggers = _result_lines(_trusted(_TRIGGERS_SQL, label="trigger integrity"))
-                if not post_triggers.issubset(pre_triggers):
+                if _result_lines(_trusted(_FROZEN_STATE_SQL, label="object integrity")) != pre_frozen:
                     raise _integrity_failure(
-                        "Learner SQL created a trigger on a user table.",
-                        "Learner SQL must not create triggers on protected tables.",
+                        "A relation, grant, trigger, rule, constraint, or inheritance link was added, changed, or removed.",
+                        "Learner SQL may only add row-level security state; a protected object was changed.",
                     )
-                post_rules = _result_lines(_trusted(_RULES_SQL, label="rule integrity"))
-                if not post_rules.issubset(pre_rules):
+                post_additive = _result_lines(_trusted(_ADDITIVE_STATE_SQL, label="column/policy integrity"))
+                if not pre_additive <= post_additive or any(
+                    line.startswith("-") for line in post_additive - pre_additive
+                ):
                     raise _integrity_failure(
-                        "Learner SQL created or modified a rewrite rule on a user table.",
-                        "Learner SQL must not create rewrite rules on protected tables.",
+                        "A baseline column or policy was changed, or a new column is NOT NULL or has a function-call default.",
+                        "Learner SQL may only add row-level security state; a protected column or policy was changed.",
+                    )
+                if _result_lines(_trusted(data_sql, label="data integrity")) != pre_data:
+                    raise _integrity_failure(
+                        "Learner SQL changed the seed rows of a protected table.",
+                        "Learner SQL must not insert, update, or delete protected data.",
                     )
 
                 # 4. Run protected role-scoped verification checks as non-superuser test roles.
@@ -725,7 +788,9 @@ class PostgresRLSRunner:
                     raw_dml = bool(check.get("raw_dml", False))
                     expected = check.get("expected_json", check.get("expected_rows"))
 
-                    if expect_error or raw_dml or check.get("top_level_json"):
+                    if expect_error:
+                        wrapped = f"\\set VERBOSITY sqlstate\nBEGIN;\n{query_sql};\nROLLBACK;"
+                    elif raw_dml or check.get("top_level_json"):
                         wrapped = f"BEGIN;\n{query_sql};\nROLLBACK;"
                     else:
                         wrapped = (
@@ -737,7 +802,9 @@ class PostgresRLSRunner:
 
                     chk_proc = _psql(wrapped, label=f"Check '{check.get('id', idx)}'", user=role, passed=passed_count)
 
-                    if chk_proc.returncode not in (0, 3) or _is_infra_docker_error(chk_proc.returncode, chk_proc.stderr):
+                    if _is_infra_docker_error(chk_proc.returncode, chk_proc.stderr) or (
+                        chk_proc.returncode not in (0, 3) and not _session_killed(chk_proc)
+                    ):
                         err_text = chk_proc.stderr.strip() or f"psql exited {chk_proc.returncode}"
                         stderr_parts.append(f"Check '{check.get('id', idx)}' infra failure: {err_text}")
                         return _finish(
@@ -747,10 +814,16 @@ class PostgresRLSRunner:
                         )
 
                     if expect_error:
-                        if chk_proc.returncode == 3:
+                        match = _SQLSTATE_RE.search(chk_proc.stderr)
+                        code = match.group(1) if match else None
+                        if chk_proc.returncode == 3 and code == _DENIED_SQLSTATE:
                             passed_count += 1
                         else:
-                            stderr_parts.append(f"Check '{check.get('id', idx)}' expected permission/RLS denial, but succeeded.")
+                            got = "success" if chk_proc.returncode == 0 else f"SQLSTATE {code or 'unknown'}"
+                            stderr_parts.append(
+                                f"Check '{check.get('id', idx)}' expected permission/RLS denial "
+                                f"(SQLSTATE {_DENIED_SQLSTATE}), got {got}."
+                            )
                     else:
                         if chk_proc.returncode != 0:
                             stderr_parts.append(f"Check '{check.get('id', idx)}' failed: {chk_proc.stderr.strip()}")

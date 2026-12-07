@@ -462,9 +462,10 @@ def validate_relative_path(raw_path: str) -> PurePosixPath:
     if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
         raise SecurityError(f"Invalid relative path: {raw_path!r}")
     segments = raw_path.split("/")
-    if any(seg in ("", ".", "..") or not _PATH_SEGMENT.fullmatch(seg) for seg in segments):
+    if any(seg in ("", ".", "..") or seg.endswith(".") or not _PATH_SEGMENT.fullmatch(seg) for seg in segments):
         raise SecurityError(
-            f"Path must be canonical segments of [A-Za-z0-9._-] with no '.', '..' or empty segment: {raw_path!r}"
+            "Path must be canonical segments of [A-Za-z0-9._-] with no empty segment and no segment that is '.' "
+            f"or ends in '.' (Windows strips trailing dots): {raw_path!r}"
         )
     return PurePosixPath(raw_path)
 

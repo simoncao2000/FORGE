@@ -214,6 +214,16 @@ def test_a17_isolation_and_limits(tmp_path: Path) -> None:
         )
     finally:
         timer.cancel()
+        # Cancellation can leave the container behind; never leak `forge-run-att-a17-cancel-*` across runs.
+        stale = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", "name=forge-run-att-a17-cancel"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        ).stdout.split()
+        if stale:
+            subprocess.run(["docker", "rm", "-f", *stale], capture_output=True, timeout=30, check=False)
     assert run_cancel.outcome == RunOutcome.CANCELLED
 
     # 6. 1 MiB+ stdout flood capped at 64 KiB

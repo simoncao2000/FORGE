@@ -104,6 +104,84 @@ ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
 
 _SAFE_ROLE_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 
+_ADMIN_ROLE = "postgres"
+_LEARNER_ROLE = "forge_learner"
+_DATABASE = "forge_lab"
+# `docker exec ... psql -c <sql>` takes the SQL as one argv entry (MAX_ARG_STRLEN is 128 KiB on Linux).
+_MAX_LEARNER_SQL_BYTES = 100_000
+
+# Every trusted query runs as superuser in a fresh session, with a fixed search_path and fully qualified catalog names.
+_TRUSTED_PREFIX = "SET search_path = pg_catalog, pg_temp;\n"
+_USER_SCHEMA_FILTER = "n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'"
+_TABLE_ROW = (
+    "c.oid::pg_catalog.text || '|' || n.nspname::pg_catalog.text || '|' || c.relname::pg_catalog.text "
+    "|| '|' || c.relkind::pg_catalog.text"
+)
+_TABLES_FROM = (
+    "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    f"WHERE c.relkind IN ('r', 'p') AND {_USER_SCHEMA_FILTER}"
+)
+_ALL_TABLES_SQL = f"{_TRUSTED_PREFIX}SELECT {_TABLE_ROW} {_TABLES_FROM} ORDER BY c.oid;"
+_RLS_TABLES_SQL = f"{_TRUSTED_PREFIX}SELECT {_TABLE_ROW} {_TABLES_FROM} AND c.relrowsecurity ORDER BY c.oid;"
+_NO_RLS_PUBLIC_COUNT_SQL = (
+    f"{_TRUSTED_PREFIX}SELECT pg_catalog.count(*) "
+    "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity;"
+)
+_ROLES_SQL = (
+    f"{_TRUSTED_PREFIX}SELECT rolname::pg_catalog.text || '|' || rolsuper::pg_catalog.text "
+    "|| '|' || rolbypassrls::pg_catalog.text FROM pg_catalog.pg_roles ORDER BY rolname;"
+)
+# Learner role: owns the exercise tables (ENABLE/FORCE RLS, CREATE POLICY, ALTER TABLE) and may create objects in
+# `public` (helper functions). No superuser, no role/db creation, and no CREATE on the database (no new schemas).
+_LEARNER_SETUP_SQL = f"""{_TRUSTED_PREFIX}
+CREATE ROLE {_LEARNER_ROLE} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;
+DO $forge$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT n.nspname, c.relname {_TABLES_FROM} LOOP
+        EXECUTE pg_catalog.format('ALTER TABLE %I.%I OWNER TO {_LEARNER_ROLE}', r.nspname, r.relname);
+    END LOOP;
+    FOR r IN SELECT n.nspname FROM pg_catalog.pg_namespace n WHERE {_USER_SCHEMA_FILTER} LOOP
+        EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA %I TO {_LEARNER_ROLE}', r.nspname);
+    END LOOP;
+END $forge$;
+REVOKE CREATE ON DATABASE {_DATABASE} FROM PUBLIC, {_LEARNER_ROLE};
+GRANT CONNECT ON DATABASE {_DATABASE} TO {_LEARNER_ROLE};
+GRANT CREATE ON SCHEMA public TO {_LEARNER_ROLE};
+"""
+
+
+class _TrustedStop(Exception):
+    """Aborts a run with an already-built `Run` (timeout, infra failure, failed trusted check)."""
+
+    def __init__(self, run: Run) -> None:
+        super().__init__(run.exit_reason)
+        self.run = run
+
+
+def _result_lines(stdout: str) -> set[str]:
+    return {line.strip() for line in stdout.splitlines() if line.strip()}
+
+
+def _parse_roles(lines: set[str]) -> dict[str, tuple[bool, bool]]:
+    roles: dict[str, tuple[bool, bool]] = {}
+    for line in lines:
+        name, is_super, bypass = line.rsplit("|", 2)
+        roles[name] = (is_super == "true", bypass == "true")
+    return roles
+
+
+def _roles_tampered(pre: Mapping[str, tuple[bool, bool]], post: Mapping[str, tuple[bool, bool]]) -> bool:
+    """True when a baseline role vanished or any role gained SUPERUSER/BYPASSRLS beyond its baseline."""
+    if any(name not in post for name in pre):
+        return True
+    for name, (is_super, bypass) in post.items():
+        pre_super, pre_bypass = pre.get(name, (False, False))
+        if (is_super and not pre_super) or (bypass and not pre_bypass):
+            return True
+    return False
+
 
 def _truncate_bytes(text: str, max_bytes: int) -> str:
     raw = text.encode("utf-8", errors="replace")
@@ -303,26 +381,23 @@ class PostgresRLSRunner:
         sql_text: str,
         *,
         timeout_seconds: float,
+        user: str = _ADMIN_ROLE,
+        as_command: bool = False,
     ) -> subprocess.CompletedProcess[str]:
+        """Run SQL in a fresh psql session as `user`.
+
+        `as_command=True` (untrusted SQL) sends it via `-c`, so psql never interprets backslash meta-commands
+        (`\\c - postgres`, `\\!`); the leading comment guarantees the string does not start with a backslash.
+        """
+        argv = [
+            "docker", "exec", "-i", container_name, "psql", "-U", user, "-d", _DATABASE,
+            "-v", "ON_ERROR_STOP=1", "-X", "-q", "-A", "-t",
+        ]  # fmt: skip
+        if as_command:
+            argv += ["-c", f"-- forge learner sql\n{sql_text}"]
         return subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                container_name,
-                "psql",
-                "-U",
-                "postgres",
-                "-d",
-                "forge_lab",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-X",
-                "-q",
-                "-A",
-                "-t",
-            ],
-            input=sql_text,
+            argv,
+            input=None if as_command else sql_text,
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
@@ -466,33 +541,27 @@ class PostgresRLSRunner:
                 if cancel_event is not None and cancel_event.is_set():
                     return _finish(RunOutcome.CANCELLED, "Run cancelled while waiting for Postgres.")
                 # Check TCP 127.0.0.1:5432 so we never race against docker-entrypoint's temporary initdb Unix socket.
-                ready_proc = subprocess.run(
-                    [
-                        "docker",
-                        "exec",
-                        container_name,
-                        "pg_isready",
-                        "-h",
-                        "127.0.0.1",
-                        "-p",
-                        "5432",
-                        "-U",
-                        "postgres",
-                        "-d",
-                        "forge_lab",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                if ready_proc.returncode == 0:
-                    ping_proc = self._exec_psql(container_name, "SELECT 1;", timeout_seconds=3)
-                    if ping_proc.returncode == 0:
-                        break
-                elif _is_infra_docker_error(ready_proc.returncode, ready_proc.stderr):
-                    stderr_parts.append(ready_proc.stderr.strip())
-                    return _finish(RunOutcome.INFRA_ERROR, "Postgres container stopped before becoming ready.")
+                try:
+                    ready_proc = subprocess.run(
+                        ["docker", "exec", container_name, "pg_isready", "-h", "127.0.0.1", "-p", "5432",
+                         "-U", _ADMIN_ROLE, "-d", _DATABASE],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )  # fmt: skip
+                    if ready_proc.returncode == 0:
+                        ping_proc = self._exec_psql(container_name, "SELECT 1;", timeout_seconds=3)
+                        if ping_proc.returncode == 0:
+                            break
+                    elif _is_infra_docker_error(ready_proc.returncode, ready_proc.stderr):
+                        stderr_parts.append(ready_proc.stderr.strip())
+                        return _finish(RunOutcome.INFRA_ERROR, "Postgres container stopped before becoming ready.")
+                except subprocess.TimeoutExpired:
+                    pass  # not ready yet; the loop deadline bounds the wait
+                except OSError as exc:
+                    stderr_parts.append(str(exc))
+                    return _finish(RunOutcome.INFRA_ERROR, f"Docker unavailable while waiting for Postgres: {exc}")
                 time.sleep(0.2)
             else:
                 return _finish(RunOutcome.INFRA_ERROR, "Timed out waiting for Postgres pg_isready.")
@@ -500,194 +569,168 @@ class PostgresRLSRunner:
             if not policy_sql.strip():
                 return _finish(RunOutcome.RUNTIME_ERROR, "Submitted SQL policy is empty.")
 
-            # 1. Load schema & non-owner roles (protected setup).
-            rem = max(1.0, deadline - time.monotonic())
-            schema_proc = self._exec_psql(container_name, effective_schema, timeout_seconds=rem)
-            if schema_proc.returncode != 0:
-                stderr_parts.append(schema_proc.stderr.strip())
-                if _is_infra_docker_error(schema_proc.returncode, schema_proc.stderr):
-                    return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during schema setup.")
-                return _finish(RunOutcome.INFRA_ERROR, f"Schema setup SQL failed: {schema_proc.stderr.strip()}")
+            if len(policy_sql.encode("utf-8")) > _MAX_LEARNER_SQL_BYTES:
+                return _finish(RunOutcome.RUNTIME_ERROR, f"Submitted SQL exceeds {_MAX_LEARNER_SQL_BYTES} bytes.")
 
-            rls_tables_sql = (
-                "SELECT c.oid::text || '|' || n.nspname::text || '|' || c.relname::text || '|' || c.relkind::text "
-                "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                "WHERE c.relkind IN ('r', 'p') AND c.relrowsecurity "
-                "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
-                "AND n.nspname NOT LIKE 'pg_toast%' ORDER BY c.oid;"
-            )
-            restricted_roles_sql = (
-                "SELECT rolname FROM pg_roles WHERE NOT rolsuper AND NOT rolbypassrls ORDER BY rolname;"
-            )
-            pre_tables_proc = self._exec_psql(
-                container_name, rls_tables_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
-            )
-            pre_roles_proc = self._exec_psql(
-                container_name, restricted_roles_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
-            )
-            if pre_tables_proc.returncode != 0 or pre_roles_proc.returncode != 0:
-                stderr_parts.append((pre_tables_proc.stderr or pre_roles_proc.stderr).strip())
-                return _finish(RunOutcome.INFRA_ERROR, "Failed to snapshot Postgres RLS baseline state.")
-            pre_rls_tables = {line.strip() for line in pre_tables_proc.stdout.splitlines() if line.strip()}
-            pre_restricted_roles = {line.strip() for line in pre_roles_proc.stdout.splitlines() if line.strip()}
-
-            # 2. Apply learner SQL policy.
-            rem = max(1.0, deadline - time.monotonic())
-            try:
-                policy_proc = self._exec_psql(container_name, policy_sql, timeout_seconds=rem)
-            except subprocess.TimeoutExpired:
-                return _finish(RunOutcome.TIMEOUT, f"Learner SQL exceeded wall-clock limit ({wall_seconds}s).")
-
-            if policy_proc.stdout.strip():
-                stdout_parts.append(policy_proc.stdout.strip())
-            if policy_proc.returncode != 0:
-                err_text = policy_proc.stderr.strip()
-                stderr_parts.append(err_text)
-                if _is_infra_docker_error(policy_proc.returncode, err_text):
-                    return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during learner SQL execution.")
-                if "syntax error" in err_text.lower():
-                    return _finish(RunOutcome.COMPILE_ERROR, f"SQL syntax error: {err_text}")
-                return _finish(RunOutcome.RUNTIME_ERROR, f"SQL execution error: {err_text}")
-
-            # 3. Verify protected RLS tables, public tables, and non-owner role restrictions remain intact.
-            post_tables_proc = self._exec_psql(
-                container_name, rls_tables_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
-            )
-            if post_tables_proc.returncode != 0:
-                stderr_parts.append(post_tables_proc.stderr.strip() or "Failed to verify RLS table state.")
-                return _finish(
-                    RunOutcome.FAILED_ASSERTIONS,
-                    "Unable to verify row-level security integrity on protected tables.",
-                    passed_tests=0,
-                )
-            post_rls_tables = {line.strip() for line in post_tables_proc.stdout.splitlines() if line.strip()}
-            if not pre_rls_tables.issubset(post_rls_tables):
-                stderr_parts.append("Protected RLS table was altered, moved, dropped, or had RLS disabled.")
-                return _finish(
-                    RunOutcome.FAILED_ASSERTIONS,
-                    "Row-level security was disabled or a protected table was altered/moved.",
-                    passed_tests=0,
-                )
-
-            rls_check = self._exec_psql(
-                container_name,
-                (
-                    "SELECT COUNT(*) FROM pg_class c "
-                    "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                    "WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity;"
-                ),
-                timeout_seconds=max(1.0, deadline - time.monotonic()),
-            )
-            if rls_check.returncode != 0 or rls_check.stdout.strip() not in ("", "0"):
-                stderr_parts.append("Row-level security is disabled on a public table.")
-                return _finish(
-                    RunOutcome.FAILED_ASSERTIONS,
-                    "Row-level security was disabled on a protected table.",
-                    passed_tests=0,
-                )
-
-            post_roles_proc = self._exec_psql(
-                container_name, restricted_roles_sql, timeout_seconds=max(1.0, deadline - time.monotonic())
-            )
-            if post_roles_proc.returncode != 0:
-                stderr_parts.append(post_roles_proc.stderr.strip() or "Failed to verify database role restrictions.")
-                return _finish(
-                    RunOutcome.FAILED_ASSERTIONS,
-                    "Unable to verify database role restrictions after learner SQL.",
-                    passed_tests=0,
-                )
-            post_restricted_roles = {line.strip() for line in post_roles_proc.stdout.splitlines() if line.strip()}
-            if not pre_restricted_roles.issubset(post_restricted_roles):
-                stderr_parts.append("A protected non-owner role was dropped or granted SUPERUSER/BYPASSRLS.")
-                return _finish(
-                    RunOutcome.FAILED_ASSERTIONS,
-                    "Protected database role privileges were escalated or altered.",
-                    passed_tests=0,
-                )
-
-            # 4. Run protected role-scoped verification checks.
-            passed_count = 0
-            for idx, check in enumerate(effective_checks):
-                if cancel_event is not None and cancel_event.is_set():
-                    return _finish(RunOutcome.CANCELLED, "Run cancelled during RLS verification.", passed_tests=passed_count)
-                if time.monotonic() >= deadline:
-                    return _finish(
-                        RunOutcome.TIMEOUT,
-                        f"Exceeded wall-clock limit ({wall_seconds}s).",
-                        passed_tests=passed_count,
-                    )
-
-                role = str(check["role"])
-                if not _SAFE_ROLE_RE.match(role):
-                    return _finish(RunOutcome.INFRA_ERROR, f"Invalid Postgres test role name: {role!r}")
-
-                query_sql = str(check["sql"]).strip().rstrip(";")
-                expect_error = bool(check.get("expect_error", False))
-                expected = check.get("expected_json", check.get("expected_rows"))
-
-                if expect_error:
-                    wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
-                elif check.get("top_level_json"):
-                    wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
-                else:
-                    wrapped = (
-                        f"BEGIN;\nSET LOCAL ROLE {role};\n"
-                        f"SELECT COALESCE(json_agg(row_to_json(_q)), '[]'::json)::text FROM ({query_sql}) _q;\n"
-                        "ROLLBACK;"
-                    )
-
+            def _psql(
+                sql: str, *, label: str, user: str = _ADMIN_ROLE, as_command: bool = False, passed: int = 0
+            ) -> subprocess.CompletedProcess[str]:
+                """One fresh psql session; a timeout or unreachable Docker ends the run instead of raising."""
                 try:
-                    chk_proc = self._exec_psql(
+                    return self._exec_psql(
                         container_name,
-                        wrapped,
+                        sql,
                         timeout_seconds=max(1.0, deadline - time.monotonic()),
+                        user=user,
+                        as_command=as_command,
                     )
-                except subprocess.TimeoutExpired:
-                    return _finish(
-                        RunOutcome.TIMEOUT,
-                        f"Check '{check.get('id', idx)}' exceeded wall-clock limit.",
-                        passed_tests=passed_count,
+                except subprocess.TimeoutExpired as exc:
+                    raise _TrustedStop(
+                        _finish(RunOutcome.TIMEOUT, f"{label} exceeded wall-clock limit ({wall_seconds}s).", passed_tests=passed)
+                    ) from exc
+                except OSError as exc:
+                    stderr_parts.append(str(exc))
+                    raise _TrustedStop(
+                        _finish(RunOutcome.INFRA_ERROR, f"Docker unavailable during {label}: {exc}", passed_tests=passed)
+                    ) from exc
+
+            def _trusted(sql: str, *, label: str) -> str:
+                """Superuser query (fixed search_path, fresh session). Any failure is an infrastructure failure."""
+                proc = _psql(sql, label=label)
+                if proc.returncode != 0:
+                    stderr_parts.append(proc.stderr.strip() or f"{label} failed.")
+                    raise _TrustedStop(_finish(RunOutcome.INFRA_ERROR, f"Trusted check failed: {label}."))
+                return proc.stdout
+
+            def _integrity_failure(reason: str, message: str) -> _TrustedStop:
+                stderr_parts.append(reason)
+                return _TrustedStop(_finish(RunOutcome.FAILED_ASSERTIONS, message, passed_tests=0))
+
+            try:
+                # 1. Trusted setup as superuser: schema, roles, then the least-privilege learner role.
+                schema_proc = _psql(effective_schema, label="Schema setup")
+                if schema_proc.returncode != 0:
+                    stderr_parts.append(schema_proc.stderr.strip())
+                    if _is_infra_docker_error(schema_proc.returncode, schema_proc.stderr):
+                        return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during schema setup.")
+                    return _finish(RunOutcome.INFRA_ERROR, f"Schema setup SQL failed: {schema_proc.stderr.strip()}")
+                _trusted(_LEARNER_SETUP_SQL, label="Learner role setup")
+
+                pre_tables = _result_lines(_trusted(_ALL_TABLES_SQL, label="table baseline"))
+                pre_rls_tables = _result_lines(_trusted(_RLS_TABLES_SQL, label="RLS baseline"))
+                pre_roles = _parse_roles(_result_lines(_trusted(_ROLES_SQL, label="role baseline")))
+
+                # 2. Apply learner SQL as the non-superuser learner role.
+                policy_proc = _psql(policy_sql, label="Learner SQL", user=_LEARNER_ROLE, as_command=True)
+                if policy_proc.stdout.strip():
+                    stdout_parts.append(policy_proc.stdout.strip())
+                if policy_proc.returncode != 0:
+                    err_text = policy_proc.stderr.strip()
+                    stderr_parts.append(err_text)
+                    if _is_infra_docker_error(policy_proc.returncode, err_text):
+                        return _finish(RunOutcome.INFRA_ERROR, "Docker exec failed during learner SQL execution.")
+                    if "syntax error" in err_text.lower():
+                        return _finish(RunOutcome.COMPILE_ERROR, f"SQL syntax error: {err_text}")
+                    return _finish(RunOutcome.RUNTIME_ERROR, f"SQL execution error: {err_text}")
+
+                # 3. Re-snapshot with the same trusted queries: no baseline table moved, renamed, dropped,
+                #    replaced or lost RLS; no public table without RLS; no role dropped or escalated.
+                if not pre_tables.issubset(_result_lines(_trusted(_ALL_TABLES_SQL, label="table integrity"))):
+                    raise _integrity_failure(
+                        "A baseline table was altered, moved, renamed, dropped, or replaced.",
+                        "Row-level security was disabled or a protected table was altered/moved.",
+                    )
+                if not pre_rls_tables.issubset(_result_lines(_trusted(_RLS_TABLES_SQL, label="RLS integrity"))):
+                    raise _integrity_failure(
+                        "Protected RLS table was altered, moved, dropped, or had RLS disabled.",
+                        "Row-level security was disabled or a protected table was altered/moved.",
+                    )
+                count_text = _trusted(_NO_RLS_PUBLIC_COUNT_SQL, label="public RLS count").strip()
+                if not count_text.isdigit() or int(count_text) != 0:
+                    raise _integrity_failure(
+                        f"Row-level security is disabled on a public table (count output {count_text!r}).",
+                        "Row-level security was disabled on a protected table.",
+                    )
+                if _roles_tampered(pre_roles, _parse_roles(_result_lines(_trusted(_ROLES_SQL, label="role integrity")))):
+                    raise _integrity_failure(
+                        "A database role was dropped or granted SUPERUSER/BYPASSRLS.",
+                        "Protected database role privileges were escalated or altered.",
                     )
 
-                if expect_error:
-                    if chk_proc.returncode != 0:
-                        passed_count += 1
-                    else:
-                        stderr_parts.append(f"Check '{check.get('id', idx)}' expected permission/RLS denial, but succeeded.")
-                else:
-                    if chk_proc.returncode != 0:
-                        stderr_parts.append(f"Check '{check.get('id', idx)}' failed: {chk_proc.stderr.strip()}")
-                        continue
-                    lines = [line.strip() for line in chk_proc.stdout.splitlines() if line.strip()]
-                    if not lines:
-                        stderr_parts.append(f"Check '{check.get('id', idx)}' produced no JSON output.")
-                        continue
-                    try:
-                        actual_rows = json.loads(lines[-1])
-                    except json.JSONDecodeError as exc:
-                        stderr_parts.append(f"Check '{check.get('id', idx)}' invalid JSON output: {exc}")
-                        continue
-                    if _json_equal(actual_rows, expected):
-                        passed_count += 1
-                    else:
-                        stderr_parts.append(
-                            f"Check '{check.get('id', idx)}' mismatch: expected {expected!r}, got {actual_rows!r}."
+                # 4. Run protected role-scoped verification checks.
+                passed_count = 0
+                for idx, check in enumerate(effective_checks):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return _finish(RunOutcome.CANCELLED, "Run cancelled during RLS verification.", passed_tests=passed_count)
+                    if time.monotonic() >= deadline:
+                        return _finish(
+                            RunOutcome.TIMEOUT,
+                            f"Exceeded wall-clock limit ({wall_seconds}s).",
+                            passed_tests=passed_count,
                         )
 
-            total = len(effective_checks)
-            if passed_count == total:
+                    role = str(check["role"])
+                    if not _SAFE_ROLE_RE.match(role):
+                        return _finish(RunOutcome.INFRA_ERROR, f"Invalid Postgres test role name: {role!r}")
+
+                    query_sql = str(check["sql"]).strip().rstrip(";")
+                    expect_error = bool(check.get("expect_error", False))
+                    expected = check.get("expected_json", check.get("expected_rows"))
+
+                    if expect_error:
+                        wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
+                    elif check.get("top_level_json"):
+                        wrapped = f"BEGIN;\nSET LOCAL ROLE {role};\n{query_sql};\nROLLBACK;"
+                    else:
+                        wrapped = (
+                            f"BEGIN;\nSET LOCAL ROLE {role};\n"
+                            f"SELECT COALESCE(json_agg(row_to_json(_q)), '[]'::json)::text FROM ({query_sql}) _q;\n"
+                            "ROLLBACK;"
+                        )
+
+                    chk_proc = _psql(wrapped, label=f"Check '{check.get('id', idx)}'", passed=passed_count)
+
+                    if expect_error:
+                        if chk_proc.returncode != 0:
+                            passed_count += 1
+                        else:
+                            stderr_parts.append(f"Check '{check.get('id', idx)}' expected permission/RLS denial, but succeeded.")
+                    else:
+                        if chk_proc.returncode != 0:
+                            stderr_parts.append(f"Check '{check.get('id', idx)}' failed: {chk_proc.stderr.strip()}")
+                            continue
+                        lines = [line.strip() for line in chk_proc.stdout.splitlines() if line.strip()]
+                        if not lines:
+                            stderr_parts.append(f"Check '{check.get('id', idx)}' produced no JSON output.")
+                            continue
+                        try:
+                            actual_rows = json.loads(lines[-1])
+                        except json.JSONDecodeError as exc:
+                            stderr_parts.append(f"Check '{check.get('id', idx)}' invalid JSON output: {exc}")
+                            continue
+                        if _json_equal(actual_rows, expected):
+                            passed_count += 1
+                        else:
+                            stderr_parts.append(
+                                f"Check '{check.get('id', idx)}' mismatch: expected {expected!r}, got {actual_rows!r}."
+                            )
+
+                total = len(effective_checks)
+                if passed_count == total:
+                    return _finish(
+                        RunOutcome.PASSED,
+                        f"All {total} Postgres RLS checks passed.",
+                        passed_tests=passed_count,
+                        total_tests=total,
+                    )
                 return _finish(
-                    RunOutcome.PASSED,
-                    f"All {total} Postgres RLS checks passed.",
+                    RunOutcome.FAILED_ASSERTIONS,
+                    f"Passed {passed_count}/{total} Postgres RLS checks.",
                     passed_tests=passed_count,
                     total_tests=total,
                 )
-            return _finish(
-                RunOutcome.FAILED_ASSERTIONS,
-                f"Passed {passed_count}/{total} Postgres RLS checks.",
-                passed_tests=passed_count,
-                total_tests=total,
-            )
+            except _TrustedStop as stop:
+                return stop.run
         finally:
             subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
 

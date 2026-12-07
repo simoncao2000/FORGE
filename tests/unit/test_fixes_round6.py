@@ -242,7 +242,8 @@ def test_postgres_rls_rejects_schema_move_view_and_role_escalation() -> None:
     )
     ws1 = c.prepare(ex_pg, {"policy.sql": schema_view_bypass})
     run1 = c.run(ws1, ex_pg, attempt_id="r6-pg-schema-bypass", config=cfg)
-    assert run1.outcome == RunOutcome.FAILED_ASSERTIONS, (run1.outcome, run1.exit_reason, run1.stderr_excerpt)
+    # Round 7: learner runs as non-superuser, so the exploit may be denied outright.
+    assert run1.outcome in (RunOutcome.FAILED_ASSERTIONS, RunOutcome.RUNTIME_ERROR), (run1.outcome, run1.exit_reason, run1.stderr_excerpt)
 
     # 2. Renaming protected table + replacing with view must also fail.
     rename_view_bypass = (
@@ -261,7 +262,8 @@ def test_postgres_rls_rejects_schema_move_view_and_role_escalation() -> None:
     )
     ws3 = c.prepare(ex_pg, {"policy.sql": role_bypass})
     run3 = c.run(ws3, ex_pg, attempt_id="r6-pg-role-bypass", config=cfg)
-    assert run3.outcome == RunOutcome.FAILED_ASSERTIONS, (run3.outcome, run3.exit_reason, run3.stderr_excerpt)
+    # Round 7: learner runs as non-superuser, so the exploit may be denied outright.
+    assert run3.outcome in (RunOutcome.FAILED_ASSERTIONS, RunOutcome.RUNTIME_ERROR), (run3.outcome, run3.exit_reason, run3.stderr_excerpt)
 
     # 4. Honest RLS policy still passes.
     honest_sql = (
